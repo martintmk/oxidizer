@@ -347,9 +347,9 @@ mod tests {
         assert!(text.contains("2 #3 location not retained [selected]"), "{text}");
         assert!(!text.contains("Execution workers:"));
         assert!(text.contains("Poll duration"));
-        assert!(text.contains("n=3 · max 8ns"));
+        assert!(text.contains("n=3 · min 1ns · mean 4ns · max 8ns"));
         assert!(text.contains("Scheduling delay"));
-        assert!(text.contains("n=2 · max 4ns"));
+        assert!(text.contains("n=2 · min 2ns · mean 3ns · max 4ns"));
         for duplicate in [
             "Timing",
             "Count:",

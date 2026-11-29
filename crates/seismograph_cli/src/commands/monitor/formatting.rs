@@ -41,8 +41,17 @@ pub(super) fn format_prose_duration(nanos: u64) -> String {
     format_duration(nanos, Spacing::BetweenUnits, Some(2))
 }
 
-pub(super) fn format_histogram_duration(nanos: u64) -> String {
-    format_duration(nanos, Spacing::None, Some(0))
+pub(super) fn format_histogram_durations(nanos: &[u64]) -> Vec<String> {
+    for precision in 0..=2 {
+        let labels = nanos
+            .iter()
+            .map(|nanos| format_duration(*nanos, Spacing::None, Some(precision)))
+            .collect::<Vec<_>>();
+        if labels.windows(2).all(|pair| pair[0] != pair[1]) {
+            return labels;
+        }
+    }
+    nanos.iter().map(|nanos| format!("{nanos}ns")).collect()
 }
 
 fn format_duration(nanos: u64, spacing: Spacing, precision: Option<u8>) -> String {
@@ -80,4 +89,22 @@ fn format_decimal(value: u64, unit: u64, suffix: &str, space: bool) -> String {
     let hundredths = value % unit * 100 / unit;
     let separator = if space { " " } else { "" };
     format!("{whole}.{hundredths:02}{separator}{suffix}")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn histogram_labels_increase_precision_to_avoid_collisions() {
+        let labels = format_histogram_durations(&[120_000, 670_000, 1_100_000, 1_600_000, 2_000_000]);
+
+        assert!(labels.windows(2).all(|pair| pair[0] != pair[1]));
+        assert_eq!(&labels[2..], ["1.1ms", "1.6ms", "2.0ms"]);
+    }
+
+    #[test]
+    fn histogram_labels_fall_back_to_exact_nanoseconds() {
+        assert_eq!(format_histogram_durations(&[1_000_000, 1_000_001]), ["1000000ns", "1000001ns"]);
+    }
 }

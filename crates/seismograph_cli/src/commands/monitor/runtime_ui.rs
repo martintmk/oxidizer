@@ -14,7 +14,7 @@ use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
 use super::super::app::{RuntimeSectionFocus, RuntimeViewState, RuntimeWorkerSort, RuntimeWorkersFocus, compare_runtime_workers};
 use super::super::data::{RuntimeMonitorSnapshot, RuntimeWorkerSummary};
 #[cfg(test)]
-use super::super::formatting::format_histogram_duration;
+use super::super::formatting::format_histogram_durations;
 use super::super::formatting::{format_count, format_runtime_duration};
 use super::super::hotspot_analysis::{long_async_poll, long_blocking_execution, long_blocking_queue, long_scheduling_delay};
 use super::super::mouse::{ListTarget, MouseRows};
@@ -586,7 +586,7 @@ mod tests {
             (1_000_000_000, "1s"),
             (10_000_000_000, "10s"),
         ] {
-            assert_eq!(format_histogram_duration(nanos), expected);
+            assert_eq!(format_histogram_durations(&[nanos]), [expected]);
             assert!(expected.chars().count() <= 5);
         }
     }
@@ -766,9 +766,9 @@ mod tests {
                     assert!(details.contains("Park events: 5"), "{details}");
                     assert!(details.contains("Unpark events: 6"), "{details}");
                     assert!(details.contains("Poll duration"), "{details}");
-                    assert!(details.contains("n=2 · max 50ns"), "{details}");
+                    assert!(details.contains("n2 20ns/35ns/50ns"), "{details}");
                     assert!(details.contains("Scheduling delay"), "{details}");
-                    assert!(details.contains("n=2 · max 60ns"), "{details}");
+                    assert!(details.contains("n2 40ns/50ns/60ns"), "{details}");
                 }
                 RuntimeWorkersFocus::Blocking => {
                     assert!(text.contains("Blocking Workers"));

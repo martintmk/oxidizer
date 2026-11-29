@@ -89,39 +89,29 @@ pub(super) struct HistogramBin {
     pub(super) count: u64,
 }
 
-// Inclusive nanosecond bounds: fixed decades from 0..<10ns through 10..<100s,
-// followed by a 100s+ overflow bucket so even extreme durations are retained.
-const HISTOGRAM_UPPER_BOUNDS: [u64; 12] = [
-    9,
-    99,
-    999,
-    9_999,
-    99_999,
-    999_999,
-    9_999_999,
-    99_999_999,
-    999_999_999,
-    9_999_999_999,
-    99_999_999_999,
-    u64::MAX,
-];
+pub(super) const HISTOGRAM_BINS: usize = 12;
 
-pub(super) const HISTOGRAM_BINS: usize = HISTOGRAM_UPPER_BOUNDS.len();
-
-/// Fixed log10 duration buckets, including zero in the first bucket. Adjacent
-/// decades are grouped on very narrow panels; every sample is counted exactly once.
+/// Equal-width inclusive duration buckets across the observed minimum and maximum.
 pub(super) fn histogram(samples: &[u64], count: usize) -> Vec<HistogramBin> {
     if count == 0 || samples.is_empty() {
         return Vec::new();
     }
-    let count = count.min(HISTOGRAM_BINS);
+    let minimum = *samples.iter().min().expect("nonempty samples checked above");
+    let maximum = *samples.iter().max().expect("nonempty samples checked above");
+    let span = u128::from(maximum) - u128::from(minimum) + 1;
+    let requested = count.min(HISTOGRAM_BINS);
+    let requested = u128::try_from(requested).expect("usize always fits in u128");
+    let count = usize::try_from(span.min(requested)).expect("bucket count is at most HISTOGRAM_BINS");
+    let count_u128 = u128::try_from(count).expect("bucket count is at most HISTOGRAM_BINS");
+    let minimum_u128 = u128::from(minimum);
     let mut result = (0..count)
         .map(|index| {
-            let first = index * HISTOGRAM_BINS / count;
-            let last = (index + 1) * HISTOGRAM_BINS / count;
+            let index = u128::try_from(index).expect("bucket index is at most HISTOGRAM_BINS");
+            let lower = minimum_u128 + index * span / count_u128;
+            let upper = minimum_u128 + (index + 1) * span / count_u128 - 1;
             HistogramBin {
-                lower: if first == 0 { 0 } else { HISTOGRAM_UPPER_BOUNDS[first - 1] + 1 },
-                upper: HISTOGRAM_UPPER_BOUNDS[last - 1],
+                lower: u64::try_from(lower).expect("bucket boundary does not exceed the observed maximum"),
+                upper: u64::try_from(upper).expect("bucket boundary does not exceed the observed maximum"),
                 count: 0,
             }
         })
@@ -196,53 +186,42 @@ mod tests {
         let samples = [0, 0, 1, 2, 3, 4, 1_000_000, u64::MAX];
         let bins = histogram(&samples, 12);
         assert_eq!(bins.iter().map(|bin| bin.count).sum::<u64>(), 8);
-        assert_eq!(
-            bins.first(),
-            Some(&HistogramBin {
-                lower: 0,
-                upper: 9,
-                count: 6
-            })
-        );
+        assert_eq!(bins.first().unwrap().lower, 0);
         assert_eq!(bins.last().unwrap().upper, u64::MAX);
         assert!(bins.windows(2).all(|pair| pair[0].upper + 1 == pair[1].lower));
     }
 
     #[test]
-    fn histogram_counts_both_sides_of_every_decade_boundary() {
-        let samples = std::iter::once(0)
-            .chain(
-                HISTOGRAM_UPPER_BOUNDS[..HISTOGRAM_BINS - 1]
-                    .iter()
-                    .flat_map(|upper| [*upper, upper + 1]),
-            )
-            .chain([u64::MAX])
-            .collect::<Vec<_>>();
-        let bins = histogram(&samples, HISTOGRAM_BINS);
-        assert_eq!(bins.iter().map(|bin| bin.count).collect::<Vec<_>>(), vec![2; 12]);
+    fn histogram_uses_observed_minimum_and_maximum_boundaries() {
         assert_eq!(
-            bins.iter().map(|bin| bin.lower).collect::<Vec<_>>(),
+            histogram(&[100, 110, 120], 2),
             [
-                0,
-                10,
-                100,
-                1_000,
-                10_000,
-                100_000,
-                1_000_000,
-                10_000_000,
-                100_000_000,
-                1_000_000_000,
-                10_000_000_000,
-                100_000_000_000
+                HistogramBin {
+                    lower: 100,
+                    upper: 109,
+                    count: 1
+                },
+                HistogramBin {
+                    lower: 110,
+                    upper: 120,
+                    count: 2
+                }
             ]
+        );
+        assert_eq!(
+            histogram(&[42, 42], HISTOGRAM_BINS),
+            [HistogramBin {
+                lower: 42,
+                upper: 42,
+                count: 2
+            }]
         );
     }
 
     #[test]
-    fn histogram_keeps_fixed_buckets_for_small_samples_and_narrow_panels() {
-        assert_eq!(histogram(&[0], HISTOGRAM_BINS).len(), 12);
-        assert_eq!(histogram(&[1], usize::MAX).len(), 12);
+    fn histogram_adapts_to_small_ranges_and_narrow_panels() {
+        assert_eq!(histogram(&[0], HISTOGRAM_BINS).len(), 1);
+        assert_eq!(histogram(&[5, 6], usize::MAX).len(), 2);
         assert_eq!(
             histogram(&[0, 10, u64::MAX], 1),
             [HistogramBin {
@@ -251,10 +230,12 @@ mod tests {
                 count: 3
             }]
         );
-        for width in 1..HISTOGRAM_BINS {
-            let bins = histogram(&[0, 9, 10, 99, 100, 1_000_000_000, u64::MAX], width);
+        for width in 1..=HISTOGRAM_BINS {
+            let bins = histogram(&[10, 20, 30, 40, 50], width);
             assert_eq!(bins.len(), width);
-            assert_eq!(bins.iter().map(|bin| bin.count).sum::<u64>(), 7);
+            assert_eq!(bins.iter().map(|bin| bin.count).sum::<u64>(), 5);
+            assert_eq!(bins.first().unwrap().lower, 10);
+            assert_eq!(bins.last().unwrap().upper, 50);
             assert!(bins.windows(2).all(|pair| pair[0].upper + 1 == pair[1].lower));
         }
 

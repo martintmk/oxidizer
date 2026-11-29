@@ -4958,6 +4958,6 @@ mod tests {
             }));
         }
 
-        assert_eq!(stable_digest(&output), (484_894, 15_940_027_076_857_702_297));
+        assert_eq!(stable_digest(&output), (484_808, 845_619_985_620_215_275));
     }
 }

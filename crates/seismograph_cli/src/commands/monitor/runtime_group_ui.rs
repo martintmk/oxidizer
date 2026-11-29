@@ -13,7 +13,7 @@ use super::super::app::{
     selected_runtime_group, sort_runtime_tasks,
 };
 use super::super::data::{RuntimeMonitorSnapshot, RuntimeTaskSummary};
-use super::super::formatting::{format_count, format_histogram_duration, format_runtime_duration};
+use super::super::formatting::{format_count, format_histogram_durations, format_runtime_duration};
 use super::super::hotspot_analysis::{frequent_slow_poll_samples, long_blocking_execution, long_blocking_queue};
 use super::super::mouse::{ListTarget, MouseRows};
 use super::super::runtime::{AsynchronousTaskGroupSummary, BlockingTaskGroupSummary};
@@ -296,11 +296,21 @@ pub(super) fn draw_histogram(frame: &mut ratatui::Frame<'_>, area: Rect, label: 
     if area.is_empty() {
         return;
     }
-    let metadata = format!(
-        " n={} · max {} ",
-        format_count(u64::try_from(samples.len()).unwrap_or(u64::MAX)),
-        duration(samples.iter().copied().max())
-    );
+    let mean = (!samples.is_empty()).then(|| {
+        let total = samples.iter().fold(0_u128, |total, sample| total + u128::from(*sample));
+        u64::try_from(total / u128::try_from(samples.len()).expect("nonempty sample count fits in u128")).unwrap_or(u64::MAX)
+    });
+    let count = format_count(u64::try_from(samples.len()).unwrap_or(u64::MAX));
+    let minimum = duration(samples.iter().copied().min());
+    let mean = duration(mean);
+    let maximum = duration(samples.iter().copied().max());
+    let full_metadata = format!(" n={count} · min {minimum} · mean {mean} · max {maximum} ");
+    let compact_metadata = format!(" n{count} {minimum}/{mean}/{maximum} ");
+    let metadata = if u16::try_from(full_metadata.chars().count()).unwrap_or(u16::MAX) <= area.width.saturating_sub(2) {
+        full_metadata
+    } else {
+        compact_metadata
+    };
     if samples.is_empty() {
         frame.render_widget(
             Paragraph::new("No completed duration samples.")
@@ -312,12 +322,21 @@ pub(super) fn draw_histogram(frame: &mut ratatui::Frame<'_>, area: Rect, label: 
     }
     let count = usize::from(area.width.saturating_sub(2) / 9).clamp(1, 12);
     let bins = populated_histogram(samples, count);
+    let labels = format_histogram_durations(&bins.iter().map(|bin| bin.lower).collect::<Vec<_>>());
+    let bar_width = labels
+        .iter()
+        .map(|label| label.chars().count())
+        .max()
+        .and_then(|width| u16::try_from(width).ok())
+        .unwrap_or(5)
+        .max(5);
     let bars = bins
         .iter()
-        .map(|bin| {
+        .zip(labels)
+        .map(|(bin, label)| {
             Bar::default()
                 .value(bin.count)
-                .label(Line::from(format_histogram_duration(bin.lower)))
+                .label(Line::from(label))
                 .style(Style::default().fg(Color::Cyan))
         })
         .collect::<Vec<_>>();
@@ -325,7 +344,7 @@ pub(super) fn draw_histogram(frame: &mut ratatui::Frame<'_>, area: Rect, label: 
         BarChart::default()
             .block(table_ui::focused_block(format!(" {label} "), false).title_bottom(metadata))
             .data(BarGroup::default().bars(&bars))
-            .bar_width(5)
+            .bar_width(bar_width)
             .bar_gap(1)
             .max(bins.iter().map(|bin| bin.count).max().unwrap_or(1)),
         area,
@@ -521,9 +540,9 @@ mod tests {
             "Canceled: 2",
             "Panicked: 1",
             "Poll duration",
-            "n=3 · max 8ns",
+            "n=3 · min 1ns · mean 4ns · max 8ns",
             "Scheduling delay",
-            "n=1 · max 0ns",
+            "n=1 · min 0ns · mean 0ns · max 0ns",
         ] {
             assert!(text.contains(detail), "{detail}: {text}");
         }
