@@ -5249,6 +5249,7 @@ dependencies = [
  "performables",
  "ratatui",
  "seismograph",
+ "seismograph_model",
  "seismograph_protocol",
  "seismograph_rallocator",
  "seismograph_runtime",
@@ -5260,6 +5261,16 @@ name = "seismograph_io"
 version = "0.6.0"
 dependencies = [
  "seismograph",
+]
+
+[[package]]
+name = "seismograph_model"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "seismograph",
+ "seismograph_rallocator",
+ "seismograph_runtime",
 ]
 
 [[package]]

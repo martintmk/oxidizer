@@ -15,7 +15,6 @@
 //! before running `seismograph monitor`.
 //! To open a saved snapshot, run `seismograph view capture.seismograph`.
 
-mod allocation_identities;
 mod allocator_sources;
 mod allocator_topology;
 mod allocator_view;

@@ -3,28 +3,29 @@
 
 //! Accumulated task-type statistics and the tasks in the selected type.
 
+use std::time::Duration;
+
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Bar, BarChart, BarGroup, Cell, Paragraph, Row, Table, TableState, Wrap};
+use seismograph_model::hotspot::{frequent_slow_poll_samples, long_blocking_execution, long_blocking_queue};
+use seismograph_model::runtime::{AsynchronousTaskGroupSummary, BlockingTaskGroupSummary, RuntimeSnapshot, RuntimeTaskSummary};
+use seismograph_model::timeline::{median, populated_histogram};
 
 use super::super::app::{
     GroupHistogram, RuntimeDetailMode, RuntimeSectionFocus, RuntimeTaskRowSort, RuntimeViewState, RuntimeWorkersFocus,
     selected_runtime_group, sort_runtime_tasks,
 };
-use super::super::data::{RuntimeMonitorSnapshot, RuntimeTaskSummary};
-use super::super::formatting::{format_count, format_histogram_durations, format_runtime_duration};
-use super::super::hotspot_analysis::{frequent_slow_poll_samples, long_blocking_execution, long_blocking_queue};
+use super::super::formatting::{format_count, format_histogram_durations, format_model_duration};
 use super::super::mouse::{ListTarget, MouseRows};
-use super::super::runtime::{AsynchronousTaskGroupSummary, BlockingTaskGroupSummary};
-use super::super::runtime_timeline::{median_nanos, populated_histogram};
 use super::super::table_ui;
 use super::draw_empty_panel_with_message;
 
 pub(super) fn draw_statistics(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
-    runtime: Option<&RuntimeMonitorSnapshot>,
+    runtime: Option<&RuntimeSnapshot>,
     unavailable: Option<&str>,
     view: RuntimeViewState,
 ) {
@@ -75,7 +76,7 @@ pub(super) fn draw_task_list<'a>(
     frame: &mut ratatui::Frame<'_>,
     mouse: &MouseRows,
     area: Rect,
-    runtime: Option<&'a RuntimeMonitorSnapshot>,
+    runtime: Option<&'a RuntimeSnapshot>,
     unavailable: Option<&str>,
     view: RuntimeViewState,
 ) -> Option<&'a RuntimeTaskSummary> {
@@ -91,8 +92,8 @@ pub(super) fn draw_task_list<'a>(
     draw_tasks(frame, mouse, area, &tasks, view)
 }
 
-fn duration(value: Option<u64>) -> String {
-    value.map_or_else(|| "-".into(), format_runtime_duration)
+fn duration(value: Option<Duration>) -> String {
+    value.map_or_else(|| "-".into(), format_model_duration)
 }
 
 fn task_spawn(task: &RuntimeTaskSummary) -> String {
@@ -185,7 +186,7 @@ pub(super) fn statistics_heading(label: impl Into<String>) -> Line<'static> {
     ))
 }
 
-pub(super) fn sample_details(label: &str, samples: &[u64]) -> Vec<Line<'static>> {
+pub(super) fn sample_details(label: &str, samples: &[Duration]) -> Vec<Line<'static>> {
     vec![
         Line::from(format!(
             "{label} samples: {}",
@@ -196,12 +197,12 @@ pub(super) fn sample_details(label: &str, samples: &[u64]) -> Vec<Line<'static>>
     ]
 }
 
-fn sample_total(samples: &[u64]) -> Option<u64> {
-    (!samples.is_empty()).then(|| samples.iter().copied().fold(0_u64, u64::saturating_add))
+fn sample_total(samples: &[Duration]) -> Option<Duration> {
+    (!samples.is_empty()).then(|| samples.iter().copied().fold(Duration::ZERO, Duration::saturating_add))
 }
 
-fn sample_median(samples: &[u64]) -> Option<u64> {
-    median_nanos(&mut samples.to_vec())
+fn sample_median(samples: &[Duration]) -> Option<Duration> {
+    median(&mut samples.to_vec())
 }
 
 pub(super) fn aligned_details(lines: Vec<Line<'static>>) -> Vec<Line<'static>> {
@@ -286,19 +287,21 @@ fn draw_detail_lines(
     chart
 }
 
-pub(super) fn draw_histogram_pair(frame: &mut ratatui::Frame<'_>, area: Rect, left: (&str, &[u64]), right: (&str, &[u64])) {
+pub(super) fn draw_histogram_pair(frame: &mut ratatui::Frame<'_>, area: Rect, left: (&str, &[Duration]), right: (&str, &[Duration])) {
     let [left_area, right_area] = Layout::horizontal([Constraint::Ratio(1, 2), Constraint::Ratio(1, 2)]).areas(area);
     draw_histogram(frame, left_area, left.0, left.1);
     draw_histogram(frame, right_area, right.0, right.1);
 }
 
-pub(super) fn draw_histogram(frame: &mut ratatui::Frame<'_>, area: Rect, label: &str, samples: &[u64]) {
+pub(super) fn draw_histogram(frame: &mut ratatui::Frame<'_>, area: Rect, label: &str, samples: &[Duration]) {
     if area.is_empty() {
         return;
     }
     let mean = (!samples.is_empty()).then(|| {
-        let total = samples.iter().fold(0_u128, |total, sample| total + u128::from(*sample));
-        u64::try_from(total / u128::try_from(samples.len()).expect("nonempty sample count fits in u128")).unwrap_or(u64::MAX)
+        let total = samples.iter().fold(0_u128, |total, sample| total + sample.as_nanos());
+        Duration::from_nanos(
+            u64::try_from(total / u128::try_from(samples.len()).expect("nonempty sample count fits in u128")).unwrap_or(u64::MAX),
+        )
     });
     let count = format_count(u64::try_from(samples.len()).unwrap_or(u64::MAX));
     let minimum = duration(samples.iter().copied().min());
@@ -464,12 +467,12 @@ fn task_row(task: &RuntimeTaskSummary, focus: RuntimeWorkersFocus) -> Row<'stati
         RuntimeWorkersFocus::Asynchronous => cells.extend([
             format_count(task.operations),
             format_count(task.metrics.poll_count),
-            duration(task.metrics.max_poll_nanos),
+            duration(task.metrics.maximum_poll),
         ]),
         RuntimeWorkersFocus::Blocking => cells.extend([
             format_count(task.operations),
-            duration(task.blocking.queue_duration_nanos),
-            duration(task.blocking.execution_duration_nanos),
+            duration(task.blocking.queue_duration),
+            duration(task.blocking.execution_duration),
         ]),
     }
     let hotspots = match focus {
@@ -478,10 +481,10 @@ fn task_row(task: &RuntimeTaskSummary, focus: RuntimeWorkersFocus) -> Row<'stati
             (
                 4,
                 task.blocking
-                    .queue_duration_nanos
+                    .queue_duration
                     .is_some_and(|duration| long_blocking_queue(duration, 3)),
             ),
-            (5, task.blocking.execution_duration_nanos.is_some_and(long_blocking_execution)),
+            (5, task.blocking.execution_duration.is_some_and(long_blocking_execution)),
         ],
     };
     Row::new(cells.into_iter().enumerate().map(|(index, value)| {
@@ -507,7 +510,7 @@ mod tests {
         let group = AsynchronousTaskGroupSummary {
             spawned_at: Some("src/tasks.rs:42:5".into()),
             type_descriptor_id: Some(8),
-            outcomes: super::super::super::runtime::TaskOutcomeSummary {
+            outcomes: seismograph_model::runtime::TaskOutcomeSummary {
                 tasks: 10,
                 completed: 7,
                 canceled: 2,
@@ -516,8 +519,8 @@ mod tests {
                 ..Default::default()
             },
             polls: 9,
-            poll_samples: vec![8, 1, 4],
-            ready_samples: vec![0],
+            poll_samples: [8, 1, 4].map(Duration::from_nanos).into(),
+            ready_samples: vec![Duration::ZERO],
             ..Default::default()
         };
         let mut terminal = Terminal::new(TestBackend::new(100, 30)).unwrap();
@@ -566,7 +569,7 @@ mod tests {
     fn runtime_details_wrap_locations_and_scroll_to_missing_samples() {
         let group = BlockingTaskGroupSummary {
             spawned_at: Some("src/a/long/spawn/location/that/needs/several/lines/tasks.rs:42:5".into()),
-            execution_samples: vec![0],
+            execution_samples: vec![Duration::ZERO],
             ..Default::default()
         };
         let mut terminal = Terminal::new(TestBackend::new(40, 12)).unwrap();

@@ -4,13 +4,13 @@
 //! Logical runtime, worker, and task state reconstructed from retained data.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 use seismograph::recorder::event::{EventKind, EventTimestamp, Events};
 use seismograph::recorder::runtime::{RuntimeId, TaskId, TypeDescriptorId, WorkerId};
 use seismograph::recorder::thread::ThreadId;
-
-use crate::snapshot::{RuntimeState, Snapshot, WorkerState};
-use crate::{TaskOutcome, WorkerRole};
+use seismograph_runtime::snapshot::{RuntimeState, Snapshot, WorkerState};
+use seismograph_runtime::{TaskOutcome, WorkerRole};
 
 /// Logical runtime state reconstructed from a source snapshot and retained events.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -217,8 +217,8 @@ pub struct TaskPoll {
     pub started_at: Option<EventTimestamp>,
     /// Poll finish, when retained.
     pub finished_at: Option<EventTimestamp>,
-    /// Poll duration in nanoseconds, when the finish event is retained.
-    pub duration_nanos: Option<u64>,
+    /// Poll duration, when the finish event is retained.
+    pub duration: Option<Duration>,
     /// Terminal outcome carried by the finish event.
     pub outcome: Option<TaskOutcome>,
 }
@@ -228,15 +228,15 @@ pub struct TaskPoll {
 #[non_exhaustive]
 pub struct BlockingTask {
     /// Time spent in the blocking queue, when retained.
-    pub queue_duration_nanos: Option<u64>,
+    pub queue_duration: Option<Duration>,
     /// Execution start, when retained.
     pub started_at: Option<EventTimestamp>,
     /// Execution finish, when retained.
     pub finished_at: Option<EventTimestamp>,
     /// Execution worker, when retained.
     pub worker: Option<WorkerId>,
-    /// Execution duration in nanoseconds, when retained.
-    pub duration_nanos: Option<u64>,
+    /// Execution duration, when retained.
+    pub duration: Option<Duration>,
     /// Terminal outcome, when retained.
     pub outcome: Option<TaskOutcome>,
 }
@@ -309,7 +309,7 @@ impl RuntimeBuilder {
         }
         match kind {
             EventKind::WorkerStarted => {
-                worker.worker.role = u8::try_from(value_0).ok().and_then(WorkerRole::from_wire_value);
+                worker.worker.role = WorkerRole::from_event_value(value_0);
                 worker.worker.processor_index = u32::try_from(value_1).ok().filter(|value| *value != u32::MAX);
                 if !worker.state_from_source {
                     worker.worker.state = WorkerState::Running;
@@ -429,7 +429,7 @@ impl TaskBuilder {
                 self.task.state = TaskState::Running;
                 if worker_role == Some(WorkerRole::Blocking) {
                     let task = self.blocking();
-                    task.queue_duration_nanos = Some(value_0);
+                    task.queue_duration = Some(Duration::from_nanos(value_0));
                     task.worker = worker;
                     task.started_at = Some(timestamp);
                 }
@@ -441,7 +441,7 @@ impl TaskBuilder {
                     worker,
                     started_at: Some(timestamp),
                     finished_at: None,
-                    duration_nanos: None,
+                    duration: None,
                     outcome: None,
                 });
             }
@@ -453,14 +453,14 @@ impl TaskBuilder {
                 if let Some(poll) = task.polls.last_mut().filter(|poll| poll.finished_at.is_none()) {
                     poll.worker = poll.worker.or(worker);
                     poll.finished_at = Some(timestamp);
-                    poll.duration_nanos = Some(value_0);
+                    poll.duration = Some(Duration::from_nanos(value_0));
                     poll.outcome = outcome;
                 } else {
                     task.polls.push(TaskPoll {
                         worker,
                         started_at: timestamp.ticks().checked_sub(value_0).map(EventTimestamp::from_ticks),
                         finished_at: Some(timestamp),
-                        duration_nanos: Some(value_0),
+                        duration: Some(Duration::from_nanos(value_0)),
                         outcome,
                     });
                 }
@@ -475,7 +475,7 @@ impl TaskBuilder {
                 let task = self.blocking();
                 task.worker = worker;
                 task.finished_at = Some(timestamp);
-                task.duration_nanos = Some(value_0);
+                task.duration = Some(Duration::from_nanos(value_0));
                 task.started_at = timestamp.ticks().checked_sub(value_0).map(EventTimestamp::from_ticks);
                 task.outcome = Some(outcome);
             }
@@ -486,7 +486,7 @@ impl TaskBuilder {
                     TaskKind::Blocking(task) => {
                         task.worker = worker;
                         task.finished_at = Some(timestamp);
-                        task.duration_nanos = Some(value_0);
+                        task.duration = Some(Duration::from_nanos(value_0));
                         task.started_at = timestamp.ticks().checked_sub(value_0).map(EventTimestamp::from_ticks);
                         task.outcome = Some(TaskOutcome::Cancelled);
                     }
@@ -494,7 +494,7 @@ impl TaskBuilder {
                         let task = self.blocking();
                         task.worker = worker;
                         task.finished_at = Some(timestamp);
-                        task.duration_nanos = Some(value_0);
+                        task.duration = Some(Duration::from_nanos(value_0));
                         task.started_at = timestamp.ticks().checked_sub(value_0).map(EventTimestamp::from_ticks);
                         task.outcome = Some(TaskOutcome::Cancelled);
                     }
@@ -557,6 +557,7 @@ fn state_from_outcome(outcome: &TaskOutcome) -> TaskState {
         TaskOutcome::Completed => TaskState::Completed,
         TaskOutcome::Cancelled => TaskState::Cancelled,
         TaskOutcome::Panicked => TaskState::Panicked,
+        _ => TaskState::Unknown,
     }
 }
 
@@ -621,7 +622,7 @@ mod tests {
         let TaskKind::Asynchronous(task) = &model.runtimes[0].tasks[0].kind else {
             panic!("poll events identify an asynchronous task");
         };
-        assert_eq!(task.polls[0].duration_nanos, Some(11));
+        assert_eq!(task.polls[0].duration, Some(Duration::from_nanos(11)));
         assert_eq!(model.runtimes[0].workers[0].current_task, None);
     }
 
@@ -642,8 +643,12 @@ mod tests {
             panic!("blocking-worker materialization identifies a blocking task");
         };
         assert_eq!(
-            (task.queue_duration_nanos, task.duration_nanos, task.outcome.as_ref(),),
-            (Some(41), Some(83), Some(&TaskOutcome::Completed))
+            (task.queue_duration, task.duration, task.outcome.as_ref(),),
+            (
+                Some(Duration::from_nanos(41)),
+                Some(Duration::from_nanos(83)),
+                Some(&TaskOutcome::Completed),
+            )
         );
     }
 }

@@ -48,6 +48,17 @@ pub enum WorkerRole {
 }
 
 impl WorkerRole {
+    /// Decodes the role value stored in a runtime event.
+    #[must_use]
+    pub const fn from_event_value(value: u64) -> Option<Self> {
+        match value {
+            1 => Some(Self::Core),
+            2 => Some(Self::Blocking),
+            3 => Some(Self::Io),
+            _ => None,
+        }
+    }
+
     pub(crate) const fn wire_value(self) -> u8 {
         match self {
             Self::Core => 1,
@@ -56,13 +67,8 @@ impl WorkerRole {
         }
     }
 
-    pub(crate) const fn from_wire_value(value: u8) -> Option<Self> {
-        match value {
-            1 => Some(Self::Core),
-            2 => Some(Self::Blocking),
-            3 => Some(Self::Io),
-            _ => None,
-        }
+    pub(crate) fn from_wire_value(value: u8) -> Option<Self> {
+        Self::from_event_value(u64::from(value))
     }
 }
 

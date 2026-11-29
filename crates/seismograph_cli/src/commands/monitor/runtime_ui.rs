@@ -10,13 +10,13 @@ use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
+use seismograph_model::hotspot::{long_async_poll, long_blocking_execution, long_blocking_queue, long_scheduling_delay};
+use seismograph_model::runtime::{RuntimeSnapshot, RuntimeWorkerSummary};
 
 use super::super::app::{RuntimeSectionFocus, RuntimeViewState, RuntimeWorkerSort, RuntimeWorkersFocus, compare_runtime_workers};
-use super::super::data::{RuntimeMonitorSnapshot, RuntimeWorkerSummary};
 #[cfg(test)]
 use super::super::formatting::format_histogram_durations;
-use super::super::formatting::{format_count, format_runtime_duration};
-use super::super::hotspot_analysis::{long_async_poll, long_blocking_execution, long_blocking_queue, long_scheduling_delay};
+use super::super::formatting::{format_count, format_model_duration};
 use super::super::mouse::{ListTarget, MouseRows};
 use super::super::table_ui;
 use super::draw_empty_panel_with_message;
@@ -26,7 +26,7 @@ pub(super) fn draw(
     frame: &mut ratatui::Frame<'_>,
     mouse: &MouseRows,
     [workers, activity]: [Rect; 2],
-    runtime: Option<&RuntimeMonitorSnapshot>,
+    runtime: Option<&RuntimeSnapshot>,
     unavailable: Option<&str>,
     view: RuntimeViewState,
 ) {
@@ -41,7 +41,7 @@ pub(super) fn draw(
     draw_worker_activity(frame, activity, selected_workers.get(selected).copied(), view.focus);
 }
 
-fn workers_for(runtime: &RuntimeMonitorSnapshot, view: RuntimeViewState) -> Vec<&RuntimeWorkerSummary> {
+fn workers_for(runtime: &RuntimeSnapshot, view: RuntimeViewState) -> Vec<&RuntimeWorkerSummary> {
     let runtime_id = runtime.selected_runtime(view.runtime_selected).map(|runtime| runtime.runtime_id);
     let mut workers = runtime
         .workers
@@ -84,8 +84,12 @@ fn worker_thread(worker: &RuntimeWorkerSummary) -> String {
     }
 }
 
-fn duration(value: Option<u64>) -> String {
-    value.map_or_else(|| "-".into(), format_runtime_duration)
+fn duration(value: Option<std::time::Duration>) -> String {
+    value.map_or_else(|| "-".into(), format_model_duration)
+}
+
+fn model_duration(value: Option<std::time::Duration>) -> String {
+    value.map_or_else(|| "-".into(), format_model_duration)
 }
 
 fn count_label(count: usize, singular: &str, plural: &str) -> String {
@@ -104,7 +108,7 @@ fn draw_workers(
     frame: &mut ratatui::Frame<'_>,
     mouse: &MouseRows,
     area: Rect,
-    runtime: &RuntimeMonitorSnapshot,
+    runtime: &RuntimeSnapshot,
     workers: &[&RuntimeWorkerSummary],
     view: RuntimeViewState,
 ) {
@@ -394,10 +398,10 @@ fn worker_row(worker: &RuntimeWorkerSummary, focus: RuntimeWorkersFocus, wide: b
                 format_count(worker.metrics.poll_count),
                 format_count(worker.park_events),
                 format_count(worker.unpark_events),
-                duration(worker.metrics.median_poll_nanos),
-                duration(worker.metrics.max_poll_nanos),
-                duration(worker.scheduling_time.mean_nanos()),
-                duration(worker.scheduling_time.max_nanos),
+                duration(worker.metrics.median_poll),
+                duration(worker.metrics.maximum_poll),
+                model_duration(worker.scheduling_time.mean()),
+                model_duration(worker.scheduling_time.maximum),
             ]);
         }
         (RuntimeWorkersFocus::Asynchronous, false) if width >= 95 => {
@@ -406,16 +410,16 @@ fn worker_row(worker: &RuntimeWorkerSummary, focus: RuntimeWorkersFocus, wide: b
                 worker.task_types.to_string(),
                 worker.observed_tasks.to_string(),
                 format_count(worker.metrics.poll_count),
-                duration(worker.metrics.max_poll_nanos),
-                duration(worker.scheduling_time.mean_nanos()),
-                duration(worker.scheduling_time.max_nanos),
+                duration(worker.metrics.maximum_poll),
+                model_duration(worker.scheduling_time.mean()),
+                model_duration(worker.scheduling_time.maximum),
             ]);
         }
         (RuntimeWorkersFocus::Asynchronous, false) => {
             cells.extend([
                 format_count(worker.metrics.poll_count),
-                duration(worker.scheduling_time.mean_nanos()),
-                duration(worker.scheduling_time.max_nanos),
+                model_duration(worker.scheduling_time.mean()),
+                model_duration(worker.scheduling_time.maximum),
             ]);
         }
         (RuntimeWorkersFocus::Blocking, true) => {
@@ -428,10 +432,10 @@ fn worker_row(worker: &RuntimeWorkerSummary, focus: RuntimeWorkersFocus, wide: b
                 format_count(worker.blocking.panicked),
                 format_count(worker.park_events),
                 format_count(worker.unpark_events),
-                duration(worker.blocking.queue_time.mean_nanos()),
-                duration(worker.blocking.queue_time.max_nanos),
-                duration(worker.blocking.execution_time.mean_nanos()),
-                duration(worker.blocking.execution_time.max_nanos),
+                model_duration(worker.blocking.queue_time.mean()),
+                model_duration(worker.blocking.queue_time.maximum),
+                model_duration(worker.blocking.execution_time.mean()),
+                model_duration(worker.blocking.execution_time.maximum),
             ]);
         }
         (RuntimeWorkersFocus::Blocking, false) => {
@@ -439,8 +443,8 @@ fn worker_row(worker: &RuntimeWorkerSummary, focus: RuntimeWorkersFocus, wide: b
                 worker.task_types.to_string(),
                 format_count(worker.blocking.executions),
                 format_count(worker.blocking.succeeded),
-                duration(worker.blocking.queue_time.max_nanos),
-                duration(worker.blocking.execution_time.max_nanos),
+                model_duration(worker.blocking.queue_time.maximum),
+                model_duration(worker.blocking.execution_time.maximum),
             ]);
         }
     }
@@ -459,7 +463,7 @@ fn worker_row(worker: &RuntimeWorkerSummary, focus: RuntimeWorkersFocus, wide: b
 fn worker_hotspot_columns(worker: &RuntimeWorkerSummary, focus: RuntimeWorkersFocus, wide: bool, width: u16) -> [(usize, bool); 2] {
     let scheduling_hotspot = worker
         .scheduling_time
-        .max_nanos
+        .maximum
         .is_some_and(|maximum| long_scheduling_delay(maximum, usize::try_from(worker.scheduling_time.samples).unwrap_or(usize::MAX)));
     match (focus, wide, width >= 95) {
         (RuntimeWorkersFocus::Asynchronous, true, _) => [
@@ -467,7 +471,7 @@ fn worker_hotspot_columns(worker: &RuntimeWorkerSummary, focus: RuntimeWorkersFo
                 8,
                 worker
                     .metrics
-                    .max_poll_nanos
+                    .maximum_poll
                     .is_some_and(|maximum| long_async_poll(maximum, worker.metrics.poll_samples.len())),
             ),
             (10, scheduling_hotspot),
@@ -477,7 +481,7 @@ fn worker_hotspot_columns(worker: &RuntimeWorkerSummary, focus: RuntimeWorkersFo
                 5,
                 worker
                     .metrics
-                    .max_poll_nanos
+                    .maximum_poll
                     .is_some_and(|maximum| long_async_poll(maximum, worker.metrics.poll_samples.len())),
             ),
             (7, scheduling_hotspot),
@@ -489,10 +493,10 @@ fn worker_hotspot_columns(worker: &RuntimeWorkerSummary, focus: RuntimeWorkersFo
                 worker
                     .blocking
                     .queue_time
-                    .max_nanos
+                    .maximum
                     .is_some_and(|maximum| long_blocking_queue(maximum, worker.blocking.executions)),
             ),
-            (12, worker.blocking.execution_time.max_nanos.is_some_and(long_blocking_execution)),
+            (12, worker.blocking.execution_time.maximum.is_some_and(long_blocking_execution)),
         ],
         (RuntimeWorkersFocus::Blocking, false, _) => [
             (
@@ -500,10 +504,10 @@ fn worker_hotspot_columns(worker: &RuntimeWorkerSummary, focus: RuntimeWorkersFo
                 worker
                     .blocking
                     .queue_time
-                    .max_nanos
+                    .maximum
                     .is_some_and(|maximum| long_blocking_queue(maximum, worker.blocking.executions)),
             ),
-            (5, worker.blocking.execution_time.max_nanos.is_some_and(long_blocking_execution)),
+            (5, worker.blocking.execution_time.maximum.is_some_and(long_blocking_execution)),
         ],
     }
 }
@@ -552,7 +556,7 @@ fn draw_worker_activity(frame: &mut ratatui::Frame<'_>, area: Rect, worker: Opti
         Line::from(format!("Queue samples: {}", format_count(worker.blocking.queue_time.samples))),
         Line::from(format!(
             "Total queue wait: {}",
-            duration((worker.blocking.queue_time.samples != 0).then_some(worker.blocking.queue_time.total_nanos))
+            model_duration((worker.blocking.queue_time.samples != 0).then_some(worker.blocking.queue_time.total))
         )),
         Line::from(format!(
             "Execution samples: {}",
@@ -560,7 +564,7 @@ fn draw_worker_activity(frame: &mut ratatui::Frame<'_>, area: Rect, worker: Opti
         )),
         Line::from(format!(
             "Total execution: {}",
-            duration((worker.blocking.execution_time.samples != 0).then_some(worker.blocking.execution_time.total_nanos))
+            model_duration((worker.blocking.execution_time.samples != 0).then_some(worker.blocking.execution_time.total))
         )),
     ];
     frame.render_widget(
@@ -571,9 +575,10 @@ fn draw_worker_activity(frame: &mut ratatui::Frame<'_>, area: Rect, worker: Opti
 
 #[cfg(test)]
 mod tests {
+    use seismograph_model::runtime::{BlockingWorkerSummary, DurationSummary, RuntimeSummary};
+    use seismograph_model::timeline::ExecutionMetrics;
+
     use super::*;
-    use crate::commands::monitor::runtime::{BlockingWorkerSummary, DurationSummary, RuntimeSummary};
-    use crate::commands::monitor::runtime_timeline::ExecutionMetrics;
 
     #[test]
     fn histogram_duration_labels_fit_fixed_width_bars() {
@@ -586,13 +591,13 @@ mod tests {
             (1_000_000_000, "1s"),
             (10_000_000_000, "10s"),
         ] {
-            assert_eq!(format_histogram_durations(&[nanos]), [expected]);
+            assert_eq!(format_histogram_durations(&[std::time::Duration::from_nanos(nanos)]), [expected]);
             assert!(expected.chars().count() <= 5);
         }
     }
 
-    fn runtime() -> RuntimeMonitorSnapshot {
-        RuntimeMonitorSnapshot {
+    fn runtime() -> RuntimeSnapshot {
+        RuntimeSnapshot {
             runtimes: vec![RuntimeSummary {
                 runtime_id: 1,
                 name: "demo".into(),
@@ -612,22 +617,22 @@ mod tests {
                     task_types: 2,
                     scheduling_time: DurationSummary {
                         samples: 2,
-                        total_nanos: 80,
-                        max_nanos: Some(60),
+                        total: std::time::Duration::from_nanos(80),
+                        maximum: Some(std::time::Duration::from_nanos(60)),
                     },
                     ready_time: DurationSummary {
                         samples: 3,
-                        total_nanos: 150,
-                        max_nanos: Some(90),
+                        total: std::time::Duration::from_nanos(150),
+                        maximum: Some(std::time::Duration::from_nanos(90)),
                     },
                     metrics: ExecutionMetrics {
                         poll_count: 7,
-                        median_poll_nanos: Some(20),
-                        max_poll_nanos: Some(50),
-                        poll_samples: vec![20, 50],
+                        median_poll: Some(std::time::Duration::from_nanos(20)),
+                        maximum_poll: Some(std::time::Duration::from_nanos(50)),
+                        poll_samples: [20, 50].map(std::time::Duration::from_nanos).into(),
                         ..ExecutionMetrics::default()
                     },
-                    scheduling_samples: vec![40, 60],
+                    scheduling_samples: [40, 60].map(std::time::Duration::from_nanos).into(),
                     ..RuntimeWorkerSummary::default()
                 },
                 RuntimeWorkerSummary {
@@ -647,20 +652,20 @@ mod tests {
                         canceled: 1,
                         queue_time: DurationSummary {
                             samples: 4,
-                            total_nanos: 80,
-                            max_nanos: Some(40),
+                            total: std::time::Duration::from_nanos(80),
+                            maximum: Some(std::time::Duration::from_nanos(40)),
                         },
                         execution_time: DurationSummary {
                             samples: 4,
-                            total_nanos: 400,
-                            max_nanos: Some(200),
+                            total: std::time::Duration::from_nanos(400),
+                            maximum: Some(std::time::Duration::from_nanos(200)),
                         },
                         ..BlockingWorkerSummary::default()
                     },
                     ..RuntimeWorkerSummary::default()
                 },
             ],
-            ..RuntimeMonitorSnapshot::default()
+            ..RuntimeSnapshot::default()
         }
     }
 
@@ -701,7 +706,7 @@ mod tests {
         }
         let mut other = runtime.workers[0].clone();
         other.worker_id = Some(3);
-        other.scheduling_time.max_nanos = Some(30);
+        other.scheduling_time.maximum = Some(std::time::Duration::from_nanos(30));
         assert_eq!(
             compare_runtime_workers(&runtime.workers[0], &other, RuntimeWorkerSort::MaximumScheduling, true),
             Ordering::Less
@@ -712,7 +717,7 @@ mod tests {
         );
         let mut scheduling_hotspot = runtime.workers[0].clone();
         scheduling_hotspot.scheduling_time.samples = 3;
-        scheduling_hotspot.scheduling_time.max_nanos = Some(10_000_000);
+        scheduling_hotspot.scheduling_time.maximum = Some(std::time::Duration::from_millis(10));
         assert_eq!(
             worker_hotspot_columns(&scheduling_hotspot, RuntimeWorkersFocus::Asynchronous, true, 150),
             [(8, false), (10, true)]

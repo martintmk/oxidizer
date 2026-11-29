@@ -20,36 +20,45 @@ mod stacks;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock};
 
-use seismograph::recorder::event::{Event, EventKind, EventPayload, Events};
+use seismograph::recorder::event::{Event, EventKind, EventPayload, EventTimestamp, Events};
 use seismograph_rallocator::callers::AddressLookup;
 use seismograph_runtime::snapshot::Snapshot;
 
-use super::data::{AllocationStackFilter, ThreadOperationKind};
+use crate::operation::ThreadOperationKind;
+use crate::stack::AllocationStackFilter;
 
 type TaskKey = (u64, u64);
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct TaskEventsSnapshot {
-    pub(super) tasks: BTreeMap<TaskKey, TaskEventSummary>,
+/// Task operations inferred from retained poll boundaries.
+pub struct TaskEventsSnapshot {
+    /// Task summaries indexed by runtime and task identity.
+    pub tasks: BTreeMap<TaskKey, TaskEventSummary>,
     /// Supported operation events with no bounded poll evidence.
-    pub(super) unassigned_events: u64,
+    pub unassigned_events: u64,
     /// Supported operation events inside conflicting or incomplete evidence.
-    pub(super) ambiguous_events: u64,
+    pub ambiguous_events: u64,
     histories: Vec<ObjectHistory>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct TaskEventSummary {
+/// Operations attributed to one task.
+pub struct TaskEventSummary {
     /// Only events whose inferred actor is this task; never related history.
-    pub(super) inferred_events: u64,
-    pub(super) operations: Vec<TaskOperation>,
+    pub inferred_events: u64,
+    /// Operation categories attributed to the task.
+    pub operations: Vec<TaskOperation>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct TaskOperation {
-    pub(super) kind: ThreadOperationKind,
-    pub(super) events: u64,
-    pub(super) objects: Vec<TaskObject>,
+/// All retained occurrences of one operation category.
+pub struct TaskOperation {
+    /// Operation category.
+    pub kind: ThreadOperationKind,
+    /// Number of retained occurrences.
+    pub events: u64,
+    /// Objects associated with the occurrences.
+    pub objects: Vec<TaskObject>,
     /// Chronological references to only this task's selected operation, not related history.
     occurrences: Vec<TaskOccurrence>,
 }
@@ -61,15 +70,18 @@ struct TaskOccurrence {
 }
 
 impl TaskOperation {
-    pub(super) fn occurrences(&self) -> impl ExactSizeIterator<Item = (&TaskObject, &TaskEvent)> {
+    /// Iterates over occurrences in timestamp order.
+    #[must_use]
+    pub fn occurrences(&self) -> impl ExactSizeIterator<Item = (&TaskObject, &TaskEvent)> {
         self.occurrences.iter().map(|occurrence| {
             let object = &self.objects[occurrence.object];
             (object, &object.history[occurrence.event])
         })
     }
 
-    #[cfg(test)]
-    pub(super) fn occurrence(&self, index: usize) -> Option<(&TaskObject, &TaskEvent)> {
+    /// Returns one occurrence by chronological index.
+    #[must_use]
+    pub fn occurrence(&self, index: usize) -> Option<(&TaskObject, &TaskEvent)> {
         let occurrence = self.occurrences.get(index)?;
         let object = &self.objects[occurrence.object];
         Some((object, &object.history[occurrence.event]))
@@ -84,33 +96,45 @@ impl TaskOperation {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct TaskObject {
-    pub(super) object_id: u64,
+/// One object referenced by task operations.
+pub struct TaskObject {
+    /// Retained object identity.
+    pub object_id: u64,
     /// This task's events of the selected operation kind.
-    pub(super) events: u64,
+    pub events: u64,
     /// Address identities are explicitly not a guarantee of one object lifetime.
-    pub(super) identity_note: &'static str,
-    pub(super) history: Arc<[TaskEvent]>,
+    pub identity_note: &'static str,
+    /// Events for this object.
+    pub history: Arc<[TaskEvent]>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct TaskEvent {
-    pub(super) thread_id: u64,
-    pub(super) sequence: u64,
-    pub(super) timestamp: u64,
+/// One retained event attributed to a task.
+pub struct TaskEvent {
+    /// Recorder thread identity.
+    pub thread_id: u64,
+    /// Sequence within the recorder thread.
+    pub sequence: u64,
+    /// Process-monotonic event timestamp.
+    pub timestamp: EventTimestamp,
     /// Inferred actor, which may differ from the task browsing this history.
-    pub(super) task: Option<TaskKey>,
-    pub(super) kind: EventKind,
-    pub(super) detail: String,
-    pub(super) relative_stack_known: bool,
+    pub task: Option<TaskKey>,
+    /// Retained event kind.
+    pub kind: EventKind,
+    /// Human-readable payload details.
+    pub detail: String,
+    /// Whether the application stack is relative to a known poll boundary.
+    pub relative_stack_known: bool,
     /// No actor is assigned when retained poll evidence conflicts or has holes.
-    pub(super) ambiguous: bool,
+    pub ambiguous: bool,
     operation: ThreadOperationKind,
     frames: Arc<stacks::Frames>,
 }
 
 impl TaskEvent {
-    pub(super) fn stack(&self, filter: AllocationStackFilter) -> &[String] {
+    /// Returns the selected retained stack.
+    #[must_use]
+    pub fn stack(&self, filter: AllocationStackFilter) -> &[String] {
         match filter {
             AllocationStackFilter::Application => &self.frames.application,
             AllocationStackFilter::All => &self.frames.complete,
@@ -189,13 +213,16 @@ struct ObjectKey {
 }
 
 impl TaskEventsSnapshot {
-    #[cfg(test)]
-    pub(super) fn from_events(events: &Events, addresses: &[AddressLookup], source: Option<&Snapshot>) -> Self {
+    /// Builds task attribution and reconstructs allocation identities.
+    #[must_use]
+    pub fn from_events(events: &Events, addresses: &[AddressLookup], source: Option<&Snapshot>) -> Self {
         let identities = crate::allocation_identities::for_capture(events);
         Self::from_events_with_identities(events, addresses, source, identities.as_ref())
     }
 
-    pub(super) fn from_events_with_identities(
+    /// Builds task attribution with a caller-provided allocation identity index.
+    #[must_use]
+    pub fn from_events_with_identities(
         events: &Events,
         addresses: &[AddressLookup],
         source: Option<&Snapshot>,
@@ -235,7 +262,7 @@ impl TaskEventsSnapshot {
             objects.entry(key).or_default().push(TaskEvent {
                 thread_id: event.thread_id.get(),
                 sequence: event.sequence.get(),
-                timestamp: event.timestamp.ticks(),
+                timestamp: event.timestamp,
                 task: actor.task,
                 kind: event.kind,
                 detail: detail(event),
@@ -258,7 +285,8 @@ impl TaskEventsSnapshot {
 
     /// Hide related records using the same event filter as the rest of the viewer,
     /// but retain actor/stack evidence computed before any boundaries were removed.
-    pub(super) fn filtered(&self, visible: &HashSet<(u64, u64)>) -> Self {
+    #[must_use]
+    pub fn filtered(&self, visible: &HashSet<(u64, u64)>) -> Self {
         let histories = self
             .histories
             .iter()

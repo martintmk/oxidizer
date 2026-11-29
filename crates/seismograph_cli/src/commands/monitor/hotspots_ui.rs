@@ -7,10 +7,10 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap};
+use seismograph_model::hotspot::{Finding, Report, Severity};
 
 use super::super::app::{HotspotSort, HotspotViewState};
 use super::super::data::CapturedSnapshot;
-use super::super::hotspot_analysis::{Finding, Report, Severity};
 use super::super::mouse::{ListTarget, MouseRows};
 use super::super::table_ui;
 use super::draw_empty_panel_with_message;
@@ -228,9 +228,9 @@ fn severity_style(severity: Severity) -> Style {
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use seismograph_model::hotspot::Category;
 
     use super::*;
-    use crate::commands::monitor::hotspot_analysis::Category;
 
     fn finding(severity: Severity, category: Category, title: &str) -> Finding {
         Finding {

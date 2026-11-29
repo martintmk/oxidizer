@@ -9,16 +9,17 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Borders, Paragraph, Row, Table, TableState};
+use seismograph_model::runtime::RuntimeTaskSummary;
+use seismograph_model::stack::AllocationStackFilter;
+use seismograph_model::task_events::{TaskEvent, TaskEventSummary, TaskEventsSnapshot, TaskObject, TaskOperation};
+use seismograph_model::timeline::Interval;
 
 use super::super::app::{
     RuntimeDetailMode, RuntimeViewState, TaskEventOperationSort, TaskEventsFocus, TaskEventsViewState, TaskOccurrenceSort,
 };
-use super::super::data::{AllocationStackFilter, RuntimeTaskSummary};
 use super::super::formatting::{format_count, format_runtime_duration};
 use super::super::mouse::{ListTarget, MouseRows};
-use super::super::runtime_timeline::Interval;
 use super::super::table_ui;
-use super::super::task_events::{TaskEvent, TaskEventSummary, TaskEventsSnapshot, TaskObject, TaskOperation};
 use super::draw_empty_panel_with_message;
 
 #[derive(Clone, Copy)]
@@ -116,7 +117,7 @@ pub(super) fn draw(
 fn first_task_event_timestamp(task: &TaskEventSummary) -> Option<u64> {
     task.operations
         .iter()
-        .filter_map(|operation| operation.occurrences().next().map(|(_, event)| event.timestamp))
+        .filter_map(|operation| operation.occurrences().next().map(|(_, event)| event.timestamp.ticks()))
         .min()
 }
 
@@ -140,7 +141,7 @@ fn sorted_operations(task: &TaskEventSummary, view: TaskEventsViewState, poll: O
 fn sorted_occurrences(operation: &TaskOperation, view: TaskEventsViewState, poll: Option<Interval>) -> Vec<(&TaskObject, &TaskEvent)> {
     let mut occurrences = operation
         .occurrences()
-        .filter(|(_, event)| poll.is_none_or(|poll| event.timestamp >= poll.start && event.timestamp <= poll.end))
+        .filter(|(_, event)| poll.is_none_or(|poll| event.timestamp.ticks() >= poll.start && event.timestamp.ticks() <= poll.end))
         .collect::<Vec<_>>();
     occurrences.sort_unstable_by(|(left_object, left), (right_object, right)| {
         let ordering = match view.occurrence_sort {
@@ -162,7 +163,7 @@ fn operation_event_count(operation: &TaskOperation, poll: Option<Interval>) -> u
         u64::try_from(
             operation
                 .occurrences()
-                .filter(|(_, event)| event.timestamp >= poll.start && event.timestamp <= poll.end)
+                .filter(|(_, event)| event.timestamp.ticks() >= poll.start && event.timestamp.ticks() <= poll.end)
                 .count(),
         )
         .unwrap_or(u64::MAX)
@@ -273,7 +274,7 @@ fn draw_occurrences(
     let first = selected.saturating_sub(visible.saturating_sub(1));
     let rows = occurrences.iter().skip(first).take(visible).map(|(object, event)| {
         Row::new([
-            format_event_offset(event.timestamp, table.offset_origin),
+            format_event_offset(event.timestamp.ticks(), table.offset_origin),
             event.thread_id.to_string(),
             event.sequence.to_string(),
             format!("0x{:x}", object.object_id),
@@ -344,7 +345,7 @@ fn draw_stack(
             "Thread {} / sequence {} / offset {}",
             event.thread_id,
             event.sequence,
-            format_event_offset(event.timestamp, offset_origin)
+            format_event_offset(event.timestamp.ticks(), offset_origin)
         )),
         Line::from(format!("{:?} | {}", event.kind, event.detail)),
         Line::from(object.identity_note),
@@ -497,7 +498,7 @@ mod tests {
         let operation = task
             .operations
             .iter()
-            .find(|operation| operation.kind == super::super::super::data::ThreadOperationKind::MutexAccess)
+            .find(|operation| operation.kind == seismograph_model::operation::ThreadOperationKind::MutexAccess)
             .unwrap();
         let occurrences = sorted_occurrences(operation, view, None);
         let offset_origin = first_task_event_timestamp(task);
@@ -578,12 +579,15 @@ mod tests {
 
         let operations = sorted_operations(task, view, Some(first_poll));
         assert_eq!(operations.len(), 1);
-        assert_eq!(operations[0].kind, super::super::super::data::ThreadOperationKind::MutexAccess);
+        assert_eq!(operations[0].kind, seismograph_model::operation::ThreadOperationKind::MutexAccess);
         assert_eq!(operation_event_count(operations[0], Some(first_poll)), 1);
         let occurrences = sorted_occurrences(operations[0], view, Some(first_poll));
         assert_eq!(occurrences.len(), 1);
-        assert_eq!(occurrences[0].1.timestamp, 20);
-        assert_eq!(format_event_offset(occurrences[0].1.timestamp, Some(first_poll.start)), "10ns");
+        assert_eq!(occurrences[0].1.timestamp.ticks(), 20);
+        assert_eq!(
+            format_event_offset(occurrences[0].1.timestamp.ticks(), Some(first_poll.start)),
+            "10ns"
+        );
     }
 
     #[test]
@@ -646,7 +650,7 @@ mod tests {
         let object = &mut operation.objects[0];
         Arc::make_mut(&mut object.history)[0].relative_stack_known = false;
         let occurrence = Some((&*object, &object.history[0]));
-        let offset_origin = Some(object.history[0].timestamp);
+        let offset_origin = Some(object.history[0].timestamp.ticks());
         let mut view = super::super::super::app::App::new().runtime_view.events;
         view.stack_filter = AllocationStackFilter::Application;
         let mut terminal = Terminal::new(TestBackend::new(100, 12)).unwrap();

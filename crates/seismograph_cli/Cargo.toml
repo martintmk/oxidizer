@@ -39,6 +39,7 @@ jiff = { workspace = true, default-features = true }
 performables = { workspace = true, features = ["seismograph"] }
 ratatui = { workspace = true, features = ["unstable-rendered-line-info"] }
 seismograph.workspace = true
+seismograph_model.workspace = true
 seismograph_protocol.workspace = true
 seismograph_rallocator.workspace = true
 seismograph_runtime.workspace = true

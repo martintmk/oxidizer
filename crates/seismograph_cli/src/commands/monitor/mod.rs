@@ -12,7 +12,6 @@ mod filter_ui;
 mod formatting;
 mod help;
 mod help_content;
-mod hotspot_analysis;
 mod live_activity;
 mod mimalloc_ui;
 mod mouse;
@@ -21,11 +20,8 @@ mod offline;
 mod panels;
 #[cfg(test)]
 mod profile;
-mod runtime;
-mod runtime_timeline;
 mod snapshot;
 mod table_ui;
-mod task_events;
 mod ui;
 
 use std::io::{IsTerminal, Write};

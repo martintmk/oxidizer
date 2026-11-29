@@ -611,11 +611,12 @@ mod tests {
 
     #[test]
     fn applying_filter_resets_panel_positions_but_preserves_display_options() {
+        use seismograph_model::stack::AllocationStackFilter;
+
         use super::super::app::{
             CacheFocus, GroupHistogram, HeapFocus, IoFocus, PrimitiveFocus, RuntimeDetailMode, RuntimeSectionFocus, RuntimeWorkersFocus,
             TaskEventsFocus, ThreadFocus,
         };
-        use super::super::data::AllocationStackFilter;
 
         let mut app = offline();
         app.heap_view.stack_filter = AllocationStackFilter::All;

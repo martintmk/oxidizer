@@ -7,14 +7,14 @@ use std::sync::Arc;
 use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp};
 use seismograph::recorder::thread::ThreadId;
 use seismograph::snapshot::DecodedSnapshot;
+use seismograph_model::allocations::AllocationSnapshot;
+use seismograph_model::runtime::{RuntimeTaskSummary, RuntimeWorkerSummary, runtime_task_id};
+use seismograph_model::timeline::TimeWindow;
 use seismograph_rallocator::callers::{AddressLookup, Event as AllocationEvent, EventKind as AllocationEventKind};
 use seismograph_runtime::snapshot::Snapshot as RuntimeSource;
 
-use super::data::{
-    AllocationSnapshot, CapturedSnapshot, MemorySnapshot, RuntimeSnapshot, RuntimeTaskSummary, RuntimeWorkerSummary, runtime_task_id,
-};
+use super::data::{CapturedSnapshot, MemorySnapshot, RuntimeSnapshot};
 use super::filter::{FilterSpec, Match, RuntimeStackMode, StackProvenance};
-use super::runtime_timeline::TimeWindow;
 use crate::allocator_view::Snapshot as AllocatorSource;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -104,12 +104,12 @@ pub(super) struct FilterIndex {
     allocations: Vec<IndexedAllocation>,
     retained_allocation_events: u64,
     deallocated: HashSet<(u64, u64)>,
-    allocation_identities: Option<crate::allocation_identities::Identities>,
+    allocation_identities: Option<seismograph_model::allocation_identities::Identities>,
     runtime: Option<RuntimeSource>,
     runtime_windows: BTreeMap<u64, TimeWindow>,
     task_stacks: HashMap<(u64, u64), StackId>,
     io_stacks: HashMap<u64, StackId>,
-    task_events: super::task_events::TaskEventsSnapshot,
+    task_events: seismograph_model::task_events::TaskEventsSnapshot,
 }
 
 impl FilterIndex {
@@ -121,8 +121,8 @@ impl FilterIndex {
         addresses: Vec<AddressLookup>,
         deallocated: HashSet<(u64, u64)>,
     ) -> Self {
-        let identities = crate::allocation_identities::for_capture(&decoded.events);
-        let task_events = super::task_events::TaskEventsSnapshot::from_events_with_identities(
+        let identities = seismograph_model::allocation_identities::for_capture(&decoded.events);
+        let task_events = seismograph_model::task_events::TaskEventsSnapshot::from_events_with_identities(
             &decoded.events,
             &addresses,
             runtime.as_ref(),
@@ -137,10 +137,10 @@ impl FilterIndex {
         runtime: Option<RuntimeSource>,
         addresses: Vec<AddressLookup>,
         deallocated: HashSet<(u64, u64)>,
-        task_events: super::task_events::TaskEventsSnapshot,
-        allocation_identities: Option<crate::allocation_identities::Identities>,
+        task_events: seismograph_model::task_events::TaskEventsSnapshot,
+        allocation_identities: Option<seismograph_model::allocation_identities::Identities>,
     ) -> Self {
-        let runtime_windows = super::runtime::display_windows(&decoded.events, runtime.as_ref());
+        let runtime_windows = seismograph_model::runtime::display_windows(&decoded.events, runtime.as_ref());
         let lookups = addresses
             .iter()
             .map(|lookup| (lookup.address, lookup.symbol.as_deref()))
@@ -305,7 +305,7 @@ impl FilterIndex {
             &mut |_| {},
         );
         self.retain_inferred_task_rows(&mut runtime);
-        runtime.runtime.set_windows(&self.runtime_windows);
+        runtime.model.runtime_mut().set_windows(&self.runtime_windows);
         super::snapshot::release_stacks(&mut decoded.events.events, |event| drop(std::mem::take(&mut event.call_stack)));
         drop(decoded);
         drop(source);
@@ -317,7 +317,7 @@ impl FilterIndex {
             .filter(|source| source.allocator_state_available)
             .map(|source| MemorySnapshot::from_snapshot_with_events(source, &self.deallocated, &allocation_events));
         let allocations = self.allocator.as_ref().map(|source| {
-            let mut snapshot = AllocationSnapshot::from_snapshot_with_events(source, &self.deallocated, &allocation_events);
+            let mut snapshot = AllocationSnapshot::from_source_with_events(source, &self.deallocated, &allocation_events);
             if !filter.is_active() {
                 snapshot.retained_events = self.retained_allocation_events;
             }
@@ -325,18 +325,12 @@ impl FilterIndex {
         });
         super::snapshot::release_stacks(&mut allocation_events, |event| drop(std::mem::take(&mut event.call_stack)));
         Box::new(CapturedSnapshot {
+            model: runtime.model.with_allocations(allocations),
             native: self.allocator.as_ref().and_then(|source| source.native.clone()),
             mimalloc: self.allocator.as_ref().and_then(|source| source.mimalloc.clone()),
             memory,
-            allocations,
             heap_error: super::snapshot::heap_error(self.allocator.as_ref()),
-            primitives: runtime.primitives,
-            runtime: runtime.runtime,
-            io: runtime.io,
-            cache: runtime.cache,
             hotspots: std::sync::OnceLock::new(),
-            threads: runtime.threads,
-            task_events: runtime.task_events,
             captured_at: None,
             captured_instant: None,
             filter_index: Some(Arc::clone(self)),
@@ -346,7 +340,8 @@ impl FilterIndex {
 
     fn retain_inferred_task_rows(&self, snapshot: &mut RuntimeSnapshot) {
         let present = snapshot
-            .runtime
+            .model
+            .runtime()
             .workers
             .iter()
             .flat_map(|worker| worker.tasks.iter().map(|task| (task.runtime_id, task.task_id)))
@@ -357,13 +352,21 @@ impl FilterIndex {
             .flat_map(|source| &source.runtimes)
             .map(|runtime| (runtime.id.get(), runtime.name.as_str()))
             .collect::<HashMap<_, _>>();
-        let workers = &mut snapshot.runtime.workers;
+        let inferred_tasks = snapshot
+            .model
+            .task_events()
+            .tasks
+            .keys()
+            .filter(|task| !present.contains(*task))
+            .copied()
+            .collect::<Vec<_>>();
+        let workers = &mut snapshot.model.runtime_mut().workers;
         let mut unbound = workers
             .iter()
             .enumerate()
             .filter_map(|(index, worker)| worker.worker_id.is_none().then_some((worker.runtime_id, index)))
             .collect::<BTreeMap<_, _>>();
-        for &(runtime_id, task_id) in snapshot.task_events.tasks.keys().filter(|task| !present.contains(*task)) {
+        for (runtime_id, task_id) in inferred_tasks {
             let index = *unbound.entry(runtime_id).or_insert_with(|| {
                 workers.push(RuntimeWorkerSummary {
                     runtime_id,
@@ -512,15 +515,21 @@ mod tests {
                 tasks: FilterCounts::default(),
             }
         );
-        assert_eq!(filtered.primitives.groups[0].events, 1);
+        assert_eq!(filtered.model.primitives().groups[0].events, 1);
         assert_eq!(
-            filtered.threads.threads.iter().map(|thread| thread.thread_id).collect::<Vec<_>>(),
+            filtered
+                .model
+                .thread_summary()
+                .threads
+                .iter()
+                .map(|thread| thread.thread_id)
+                .collect::<Vec<_>>(),
             [1]
         );
         let with_unknown = FilterSpec::parse("crate:app", "", true, RuntimeStackMode::Event).unwrap();
-        assert_eq!(index.render(&with_unknown).primitives.groups[0].events, 2);
+        assert_eq!(index.render(&with_unknown).model.primitives().groups[0].events, 2);
         let reset = index.render(&FilterSpec::default());
-        assert_eq!(reset.primitives.groups[0].events, 3);
+        assert_eq!(reset.model.primitives().groups[0].events, 3);
         assert!(!reset.filter_summary.active);
         assert!(Arc::ptr_eq(reset.filter_index.as_ref().unwrap(), &index));
     }
@@ -556,7 +565,7 @@ mod tests {
         ));
 
         let filtered = index.render(&FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap());
-        let allocations = filtered.allocations.unwrap();
+        let allocations = filtered.model.allocations().unwrap();
 
         assert_eq!(allocations.records.len(), 1);
         assert_eq!(
@@ -567,7 +576,7 @@ mod tests {
             ),
             (1, 64, 4096)
         );
-        assert_eq!(index.render(&FilterSpec::default()).allocations.unwrap().records.len(), 2);
+        assert_eq!(index.render(&FilterSpec::default()).model.allocations().unwrap().records.len(), 2);
     }
 
     #[test]
@@ -592,7 +601,7 @@ mod tests {
         ];
         source.callers = Some(callers);
         source.addresses = vec![lookup(1, "app::allocate"), lookup(2, "noise::free")];
-        let deallocated = super::super::data::deallocated_allocations(&source);
+        let deallocated = seismograph_model::allocations::deallocated_allocations(&source);
         let index = Arc::new(FilterIndex::new(
             DecodedSnapshot::default(),
             Some(source.clone()),
@@ -622,10 +631,11 @@ mod tests {
                 unknown: 0,
             }
         );
-        assert_eq!(filtered.allocations.as_ref().unwrap().retained_events, 1);
+        assert_eq!(filtered.model.allocations().unwrap().retained_events, 1);
         assert_eq!(
             filtered
-                .allocations
+                .model
+                .allocations()
                 .unwrap()
                 .hotspots
                 .iter()
@@ -640,7 +650,7 @@ mod tests {
         );
         assert_eq!(filtered.memory.unwrap().live_bytes, 777);
         let reset = index.render(&FilterSpec::default());
-        assert_eq!(reset.allocations.unwrap(), AllocationSnapshot::from_snapshot(&source));
+        assert_eq!(reset.model.allocations().unwrap(), &AllocationSnapshot::from_source(&source));
         assert_eq!(reset.memory.unwrap(), MemorySnapshot::from_snapshot(&source));
     }
 
@@ -670,10 +680,10 @@ mod tests {
         let index = index(events, vec![lookup(1, "app::spawn")]);
         let spawned = index.render(&FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Spawn).unwrap());
         assert_eq!(spawned.filter_summary.events.shown, 4);
-        assert_eq!(spawned.runtime.workers[0].tasks[0].state, "Completed");
+        assert_eq!(spawned.model.runtime().workers[0].tasks[0].state, "Completed");
         let event_stack = index.render(&FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap());
         assert_eq!(event_stack.filter_summary.events.shown, 1);
-        assert_eq!(event_stack.runtime.workers[0].tasks[0].state, "Ready");
+        assert_eq!(event_stack.model.runtime().workers[0].tasks[0].state, "Ready");
     }
 
     #[test]
@@ -756,7 +766,8 @@ mod tests {
         let filtered = index.render(&FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap());
         assert_eq!(
             filtered
-                .runtime
+                .model
+                .runtime()
                 .workers
                 .iter()
                 .map(|worker| {
@@ -795,10 +806,10 @@ mod tests {
         let index = index(events, vec![lookup(1, "app::poll"), lookup(2, "noise::poll")]);
         let original = index.render(&FilterSpec::default());
         let filtered = index.render(&FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap());
-        let worker = &filtered.runtime.workers[0];
+        let worker = &filtered.model.runtime().workers[0];
         assert_eq!(
             (worker.window, worker.metrics.poll_count, worker.tasks[0].metrics.poll_count),
-            (original.runtime.workers[0].window, 1, 1)
+            (original.model.runtime().workers[0].window, 1, 1)
         );
         assert_eq!(worker.window, Some(TimeWindow { start: 80, end: 200 }));
     }
@@ -834,11 +845,14 @@ mod tests {
             .collect();
         let index = index(events, vec![lookup(1, "app::read"), lookup(2, "noise::completion")]);
         let filtered = index.render(&FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap());
-        assert_eq!((filtered.filter_summary.events.shown, filtered.io.resources[0].completed), (2, 1));
-        assert_eq!(filtered.io.resources[0].operations[0].outcome, IoOutcome::Success);
+        assert_eq!(
+            (filtered.filter_summary.events.shown, filtered.model.io().resources[0].completed),
+            (2, 1)
+        );
+        assert_eq!(filtered.model.io().resources[0].operations[0].outcome, IoOutcome::Success);
         let excluded = index.render(&FilterSpec::parse("crate:app", "crate:noise", false, RuntimeStackMode::Event).unwrap());
         assert_eq!(excluded.filter_summary.events.shown, 0);
-        assert!(excluded.io.resources.is_empty());
+        assert!(excluded.model.io().resources.is_empty());
     }
 
     #[test]

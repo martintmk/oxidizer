@@ -9,12 +9,11 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Modifier, Stylize};
 use ratatui::text::Line;
 use ratatui::widgets::{Row, Table, TableState};
+use seismograph_model::runtime::{RuntimeSnapshot, RuntimeTaskKind, RuntimeTaskSummary};
 
 use super::super::app::{RuntimeDetailMode, RuntimeViewState, TaskPollSort};
-use super::super::data::{RuntimeMonitorSnapshot, RuntimeTaskSummary};
-use super::super::formatting::format_runtime_duration;
+use super::super::formatting::{format_model_duration, format_runtime_duration};
 use super::super::mouse::{ListTarget, MouseRows};
-use super::super::runtime::RuntimeTaskKind;
 use super::super::table_ui;
 use super::draw_empty_panel_with_message;
 use super::runtime_group_ui::{draw_details, draw_histogram, draw_histogram_pair, draw_summary, statistics_heading};
@@ -23,7 +22,7 @@ pub(super) fn draw(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
     task: Option<&RuntimeTaskSummary>,
-    runtime: Option<&RuntimeMonitorSnapshot>,
+    runtime: Option<&RuntimeSnapshot>,
     view: RuntimeViewState,
 ) {
     let Some(task) = task else {
@@ -53,7 +52,7 @@ pub(super) fn draw_resizable(
     mouse: &MouseRows,
     areas: [Rect; 4],
     task: &RuntimeTaskSummary,
-    runtime: Option<&RuntimeMonitorSnapshot>,
+    runtime: Option<&RuntimeSnapshot>,
     view: RuntimeViewState,
 ) {
     let title = format!(" Task Details · #{} ", task.task_id);
@@ -70,17 +69,17 @@ pub(super) fn draw_resizable(
     draw_histogram(frame, areas[3], "Scheduling delay", &task.metrics.ready_samples);
 }
 
-fn detail_lines(task: &RuntimeTaskSummary, runtime: Option<&RuntimeMonitorSnapshot>) -> Vec<Line<'static>> {
+fn detail_lines(task: &RuntimeTaskSummary, runtime: Option<&RuntimeSnapshot>) -> Vec<Line<'static>> {
     let mut lines = vec![statistics_heading("Spawn hierarchy")];
     lines.extend(spawn_hierarchy(task, runtime).into_iter().map(Line::from));
     if task.kind == RuntimeTaskKind::Blocking {
         lines.push(statistics_heading("Lifecycle"));
         lines.push(Line::from(format!("Started: {}", if task.blocking.started { "yes" } else { "no" })));
         lines.push(statistics_heading("Timing"));
-        lines.push(Line::from(format!("Queue wait: {}", duration(task.blocking.queue_duration_nanos))));
+        lines.push(Line::from(format!("Queue wait: {}", duration(task.blocking.queue_duration))));
         lines.push(Line::from(format!(
             "Execution duration: {}",
-            duration(task.blocking.execution_duration_nanos)
+            duration(task.blocking.execution_duration)
         )));
     }
     lines
@@ -108,7 +107,7 @@ fn draw_polls(
         Row::new([
             (*order + 1).to_string(),
             format_runtime_duration(poll.interval.end.saturating_sub(poll.interval.start)),
-            duration(poll.scheduling_delay_nanos),
+            duration(poll.scheduling_delay),
         ])
     });
     let widths = [Constraint::Length(7), Constraint::Length(10), Constraint::Min(14)];
@@ -150,14 +149,14 @@ fn draw_polls(
     }
 }
 
-fn sorted_polls(task: &RuntimeTaskSummary, view: RuntimeViewState) -> Vec<(usize, &super::super::runtime_timeline::PollExecution)> {
+fn sorted_polls(task: &RuntimeTaskSummary, view: RuntimeViewState) -> Vec<(usize, &seismograph_model::timeline::PollExecution)> {
     super::super::app::sorted_task_poll_orders(task, view)
         .into_iter()
         .filter_map(|order| task.metrics.poll_executions.get(order).map(|poll| (order, poll)))
         .collect()
 }
 
-fn spawn_hierarchy(task: &RuntimeTaskSummary, runtime: Option<&RuntimeMonitorSnapshot>) -> Vec<String> {
+fn spawn_hierarchy(task: &RuntimeTaskSummary, runtime: Option<&RuntimeSnapshot>) -> Vec<String> {
     let mut visited = vec![task.task_id];
     let mut chain = vec![format!("#{}  {}  [selected]", task.task_id, spawn_location(task))];
     let mut parent = task.parent_id;
@@ -199,17 +198,17 @@ fn spawn_location(task: &RuntimeTaskSummary) -> String {
     })
 }
 
-fn duration(value: Option<u64>) -> String {
-    value.map_or_else(|| "-".into(), format_runtime_duration)
+fn duration(value: Option<std::time::Duration>) -> String {
+    value.map_or_else(|| "-".into(), format_model_duration)
 }
 
 #[cfg(test)]
 mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use seismograph_model::runtime::RuntimeWorkerSummary;
 
     use super::*;
-    use crate::commands::monitor::runtime::RuntimeWorkerSummary;
 
     fn resizable_areas(area: Rect) -> [Rect; 4] {
         let [summary, metrics] = Layout::vertical([Constraint::Percentage(45), Constraint::Min(0)]).areas(area);
@@ -232,30 +231,30 @@ mod tests {
             state: "Running".into(),
             origin_worker_id: Some(4),
             worker_ids: vec![4, 5],
-            metrics: super::super::super::runtime_timeline::ExecutionMetrics {
+            metrics: seismograph_model::timeline::ExecutionMetrics {
                 poll_count: 3,
-                poll_samples: vec![8, 1, 4],
+                poll_samples: [8, 1, 4].map(std::time::Duration::from_nanos).into(),
                 poll_executions: vec![
-                    super::super::super::runtime_timeline::PollExecution {
-                        interval: super::super::super::runtime_timeline::Interval { start: 10, end: 18 },
-                        scheduling_delay_nanos: Some(5),
+                    seismograph_model::timeline::PollExecution {
+                        interval: seismograph_model::timeline::Interval { start: 10, end: 18 },
+                        scheduling_delay: Some(std::time::Duration::from_nanos(5)),
                     },
-                    super::super::super::runtime_timeline::PollExecution {
-                        interval: super::super::super::runtime_timeline::Interval { start: 20, end: 21 },
-                        scheduling_delay_nanos: Some(2),
+                    seismograph_model::timeline::PollExecution {
+                        interval: seismograph_model::timeline::Interval { start: 20, end: 21 },
+                        scheduling_delay: Some(std::time::Duration::from_nanos(2)),
                     },
-                    super::super::super::runtime_timeline::PollExecution {
-                        interval: super::super::super::runtime_timeline::Interval { start: 30, end: 34 },
-                        scheduling_delay_nanos: None,
+                    seismograph_model::timeline::PollExecution {
+                        interval: seismograph_model::timeline::Interval { start: 30, end: 34 },
+                        scheduling_delay: None,
                     },
                 ],
-                ready_samples: vec![2, 4].into(),
-                wake_samples: vec![0].into(),
+                ready_samples: vec![std::time::Duration::from_nanos(2), std::time::Duration::from_nanos(4)].into(),
+                wake_samples: vec![std::time::Duration::ZERO].into(),
                 ..Default::default()
             },
             ..Default::default()
         };
-        let runtime = RuntimeMonitorSnapshot {
+        let runtime = RuntimeSnapshot {
             workers: vec![
                 RuntimeWorkerSummary {
                     runtime_id: 9,
@@ -405,7 +404,7 @@ mod tests {
             spawn_hierarchy(&task, None),
             ["  0  #2  task not retained", "  1  #3  location not retained  [selected]"]
         );
-        let runtime = RuntimeMonitorSnapshot {
+        let runtime = RuntimeSnapshot {
             workers: vec![RuntimeWorkerSummary {
                 runtime_id: 1,
                 tasks: vec![RuntimeTaskSummary {
@@ -440,10 +439,10 @@ mod tests {
             runtime_id: 1,
             task_id: 4,
             kind: RuntimeTaskKind::Blocking,
-            blocking: super::super::super::runtime::BlockingTaskSummary {
+            blocking: seismograph_model::runtime::BlockingTaskSummary {
                 started: true,
-                queue_duration_nanos: Some(12),
-                execution_duration_nanos: Some(34),
+                queue_duration: Some(std::time::Duration::from_nanos(12)),
+                execution_duration: Some(std::time::Duration::from_nanos(34)),
             },
             ..Default::default()
         };

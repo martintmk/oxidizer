@@ -10,6 +10,8 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyModifiers};
 use performables::sync::channel::{Receiver, Sender, unbounded};
+use seismograph_model::runtime::RuntimeWorkerSummary;
+use seismograph_model::stack::AllocationStackFilter;
 use seismograph_protocol::io::MonitorIo;
 use seismograph_protocol::message::{RecorderStatistics, RecordingConfiguration, SnapshotOptions};
 use seismograph_protocol::monitor::{InstanceId, MonitorDescriptor};
@@ -18,9 +20,7 @@ use super::client::{
     Discovery, capture_snapshot, capture_snapshot_and_stop, clear_event_buffers, discover, handshake, recorder_activity, save_snapshot,
     set_recording,
 };
-use super::data::{
-    AllocationSort, AllocationStackFilter, CapturedSnapshot, MemoryTier, MemoryTierData, PrimitiveSort, RuntimeWorkerSummary,
-};
+use super::data::{AllocationSort, CapturedSnapshot, MemoryTier, MemoryTierData, PrimitiveSort, sorted_primitive_operations};
 use super::live_activity::{LiveActivity, RecorderUpdate};
 
 const REFRESH_INTERVAL: Duration = Duration::from_secs(1);
@@ -1500,7 +1500,7 @@ impl App {
                     }
                     | Screen::Offline {
                         snapshot: Some(snapshot), ..
-                    } => runtime_view_for_task_id(&snapshot.runtime, self.runtime_view, task_id),
+                    } => runtime_view_for_task_id(snapshot.model.runtime(), self.runtime_view, task_id),
                     Screen::Browse | Screen::Connected { snapshot: None, .. } | Screen::Offline { snapshot: None, .. } => {
                         Err("No runtime snapshot is loaded.".into())
                     }
@@ -2142,7 +2142,7 @@ fn handle_allocation_key(code: KeyCode, view: &mut AllocationViewState, snapshot
             view.stack_scroll = 0;
         }
         KeyCode::Down => {
-            let hotspot_count = snapshot.and_then(|capture| capture.allocations.as_ref()).map_or(0, |allocations| {
+            let hotspot_count = snapshot.and_then(|capture| capture.model.allocations()).map_or(0, |allocations| {
                 if view.events {
                     allocations.records.len()
                 } else {
@@ -2259,9 +2259,9 @@ fn handle_heap_key(code: KeyCode, view: &mut HeapViewState, snapshot: Option<&Ca
 }
 
 fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let primitives = snapshot.map(|snapshot| &snapshot.primitives);
+    let primitives = snapshot.map(|snapshot| snapshot.model.primitives());
     let group = primitives.and_then(|primitives| primitives.groups.get(view.primitive_selected));
-    let operations = group.map(|group| group.sorted_operations(view.sort, view.descending));
+    let operations = group.map(|group| sorted_primitive_operations(group, view.sort, view.descending));
     let operation = operations
         .as_ref()
         .and_then(|operations| operations.get(view.operation_selected))
@@ -2335,7 +2335,7 @@ fn handle_primitive_key(code: KeyCode, view: &mut PrimitiveViewState, snapshot: 
 }
 
 fn handle_thread_key(code: KeyCode, view: &mut ThreadViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let threads = snapshot.map(|snapshot| &snapshot.threads);
+    let threads = snapshot.map(|snapshot| snapshot.model.thread_summary());
     let thread = threads.and_then(|threads| threads.threads.get(view.thread_selected));
     let operation = thread.and_then(|thread| thread.operations.get(view.operation_selected));
     let participant = operation.and_then(|operation| operation.participants.get(view.participant_selected));
@@ -2412,7 +2412,7 @@ fn handle_thread_key(code: KeyCode, view: &mut ThreadViewState, snapshot: Option
     reason = "one key dispatcher keeps dependent runtime selections and drilldown resets atomic"
 )]
 fn handle_runtime_key(code: KeyCode, view: &mut RuntimeViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let runtime = snapshot.map(|snapshot| &snapshot.runtime);
+    let runtime = snapshot.map(|snapshot| snapshot.model.runtime());
     let runtime_id = runtime.and_then(|runtime| runtime.selected_runtime(view.runtime_selected).map(|runtime| runtime.runtime_id));
     let count = runtime.map_or(0, |runtime| match view.section {
         RuntimeSectionFocus::Workers => runtime
@@ -2596,9 +2596,9 @@ fn runtime_selection(view: &mut RuntimeViewState) -> &mut usize {
 }
 
 pub(super) fn selected_runtime_group(
-    runtime: &super::data::RuntimeMonitorSnapshot,
+    runtime: &seismograph_model::runtime::RuntimeSnapshot,
     view: &RuntimeViewState,
-) -> Option<(u64, Option<u64>, Option<u64>, super::runtime::RuntimeTaskKind)> {
+) -> Option<(u64, Option<u64>, Option<u64>, seismograph_model::runtime::RuntimeTaskKind)> {
     let runtime_id = runtime.selected_runtime(view.runtime_selected)?.runtime_id;
     let worker_id = selected_runtime_worker_id(runtime, view);
     match view.focus {
@@ -2615,7 +2615,7 @@ pub(super) fn selected_runtime_group(
                 runtime_id,
                 worker_id,
                 group.type_descriptor_id,
-                super::runtime::RuntimeTaskKind::Asynchronous,
+                seismograph_model::runtime::RuntimeTaskKind::Asynchronous,
             ))
         }
         RuntimeWorkersFocus::Blocking => {
@@ -2631,7 +2631,7 @@ pub(super) fn selected_runtime_group(
                 runtime_id,
                 worker_id,
                 group.type_descriptor_id,
-                super::runtime::RuntimeTaskKind::Blocking,
+                seismograph_model::runtime::RuntimeTaskKind::Blocking,
             ))
         }
     }
@@ -2654,7 +2654,7 @@ fn compare_optional_task_type<T: Ord>(left: Option<T>, right: Option<T>, view: R
     }
 }
 
-pub(super) fn sort_runtime_async_groups(groups: &mut [&super::runtime::AsynchronousTaskGroupSummary], view: RuntimeViewState) {
+pub(super) fn sort_runtime_async_groups(groups: &mut [&seismograph_model::runtime::AsynchronousTaskGroupSummary], view: RuntimeViewState) {
     groups.sort_by(|left, right| {
         let ordering = match view.task_type_sort {
             RuntimeTaskTypeSort::SpawnedAt => compare_optional_task_type(left.spawned_at.as_deref(), right.spawned_at.as_deref(), view),
@@ -2662,22 +2662,16 @@ pub(super) fn sort_runtime_async_groups(groups: &mut [&super::runtime::Asynchron
             RuntimeTaskTypeSort::Total => directed_task_type(left.outcomes.tasks.cmp(&right.outcomes.tasks), view),
             RuntimeTaskTypeSort::Live => directed_task_type(left.outcomes.active.cmp(&right.outcomes.active), view),
             RuntimeTaskTypeSort::PollsOrRuns => directed_task_type(left.polls.cmp(&right.polls), view),
-            RuntimeTaskTypeSort::AverageReadyOrQueue => {
-                compare_optional_task_type(left.ready_time.mean_nanos(), right.ready_time.mean_nanos(), view)
-            }
-            RuntimeTaskTypeSort::MaximumReadyOrQueue => {
-                compare_optional_task_type(left.ready_time.max_nanos, right.ready_time.max_nanos, view)
-            }
-            RuntimeTaskTypeSort::AverageDuration => {
-                compare_optional_task_type(left.poll_time.mean_nanos(), right.poll_time.mean_nanos(), view)
-            }
-            RuntimeTaskTypeSort::MaximumDuration => compare_optional_task_type(left.poll_time.max_nanos, right.poll_time.max_nanos, view),
+            RuntimeTaskTypeSort::AverageReadyOrQueue => compare_optional_task_type(left.ready_time.mean(), right.ready_time.mean(), view),
+            RuntimeTaskTypeSort::MaximumReadyOrQueue => compare_optional_task_type(left.ready_time.maximum, right.ready_time.maximum, view),
+            RuntimeTaskTypeSort::AverageDuration => compare_optional_task_type(left.poll_time.mean(), right.poll_time.mean(), view),
+            RuntimeTaskTypeSort::MaximumDuration => compare_optional_task_type(left.poll_time.maximum, right.poll_time.maximum, view),
         };
         ordering.then_with(|| left.type_descriptor_id.cmp(&right.type_descriptor_id))
     });
 }
 
-pub(super) fn sort_runtime_blocking_groups(groups: &mut [&super::runtime::BlockingTaskGroupSummary], view: RuntimeViewState) {
+pub(super) fn sort_runtime_blocking_groups(groups: &mut [&seismograph_model::runtime::BlockingTaskGroupSummary], view: RuntimeViewState) {
     groups.sort_by(|left, right| {
         let ordering = match view.task_type_sort {
             RuntimeTaskTypeSort::SpawnedAt => compare_optional_task_type(left.spawned_at.as_deref(), right.spawned_at.as_deref(), view),
@@ -2685,17 +2679,13 @@ pub(super) fn sort_runtime_blocking_groups(groups: &mut [&super::runtime::Blocki
             RuntimeTaskTypeSort::Total => directed_task_type(left.outcomes.tasks.cmp(&right.outcomes.tasks), view),
             RuntimeTaskTypeSort::Live => directed_task_type(left.outcomes.active.cmp(&right.outcomes.active), view),
             RuntimeTaskTypeSort::PollsOrRuns => directed_task_type(left.executions.cmp(&right.executions), view),
-            RuntimeTaskTypeSort::AverageReadyOrQueue => {
-                compare_optional_task_type(left.queue_time.mean_nanos(), right.queue_time.mean_nanos(), view)
-            }
-            RuntimeTaskTypeSort::MaximumReadyOrQueue => {
-                compare_optional_task_type(left.queue_time.max_nanos, right.queue_time.max_nanos, view)
-            }
+            RuntimeTaskTypeSort::AverageReadyOrQueue => compare_optional_task_type(left.queue_time.mean(), right.queue_time.mean(), view),
+            RuntimeTaskTypeSort::MaximumReadyOrQueue => compare_optional_task_type(left.queue_time.maximum, right.queue_time.maximum, view),
             RuntimeTaskTypeSort::AverageDuration => {
-                compare_optional_task_type(left.execution_time.mean_nanos(), right.execution_time.mean_nanos(), view)
+                compare_optional_task_type(left.execution_time.mean(), right.execution_time.mean(), view)
             }
             RuntimeTaskTypeSort::MaximumDuration => {
-                compare_optional_task_type(left.execution_time.max_nanos, right.execution_time.max_nanos, view)
+                compare_optional_task_type(left.execution_time.maximum, right.execution_time.maximum, view)
             }
         };
         ordering.then_with(|| left.type_descriptor_id.cmp(&right.type_descriptor_id))
@@ -2729,43 +2719,39 @@ pub(super) fn compare_runtime_workers(
         RuntimeWorkerSort::Polls => runtime_worker_ordering(left.metrics.poll_count.cmp(&right.metrics.poll_count), descending),
         RuntimeWorkerSort::Parks => runtime_worker_ordering(left.park_events.cmp(&right.park_events), descending),
         RuntimeWorkerSort::Unparks => runtime_worker_ordering(left.unpark_events.cmp(&right.unpark_events), descending),
-        RuntimeWorkerSort::MedianPoll => {
-            compare_optional_worker(left.metrics.median_poll_nanos, right.metrics.median_poll_nanos, descending)
-        }
-        RuntimeWorkerSort::MaxPoll => compare_optional_worker(left.metrics.max_poll_nanos, right.metrics.max_poll_nanos, descending),
+        RuntimeWorkerSort::MedianPoll => compare_optional_worker(left.metrics.median_poll, right.metrics.median_poll, descending),
+        RuntimeWorkerSort::MaxPoll => compare_optional_worker(left.metrics.maximum_poll, right.metrics.maximum_poll, descending),
         RuntimeWorkerSort::AverageScheduling => {
-            compare_optional_worker(left.scheduling_time.mean_nanos(), right.scheduling_time.mean_nanos(), descending)
+            compare_optional_worker(left.scheduling_time.mean(), right.scheduling_time.mean(), descending)
         }
         RuntimeWorkerSort::MaximumScheduling => {
-            compare_optional_worker(left.scheduling_time.max_nanos, right.scheduling_time.max_nanos, descending)
+            compare_optional_worker(left.scheduling_time.maximum, right.scheduling_time.maximum, descending)
         }
         RuntimeWorkerSort::Runs => runtime_worker_ordering(left.blocking.executions.cmp(&right.blocking.executions), descending),
         RuntimeWorkerSort::Succeeded => runtime_worker_ordering(left.blocking.succeeded.cmp(&right.blocking.succeeded), descending),
         RuntimeWorkerSort::Canceled => runtime_worker_ordering(left.blocking.canceled.cmp(&right.blocking.canceled), descending),
         RuntimeWorkerSort::Panicked => runtime_worker_ordering(left.blocking.panicked.cmp(&right.blocking.panicked), descending),
-        RuntimeWorkerSort::AverageQueue => compare_optional_worker(
-            left.blocking.queue_time.mean_nanos(),
-            right.blocking.queue_time.mean_nanos(),
-            descending,
-        ),
+        RuntimeWorkerSort::AverageQueue => {
+            compare_optional_worker(left.blocking.queue_time.mean(), right.blocking.queue_time.mean(), descending)
+        }
         RuntimeWorkerSort::MaximumQueue => {
-            compare_optional_worker(left.blocking.queue_time.max_nanos, right.blocking.queue_time.max_nanos, descending)
+            compare_optional_worker(left.blocking.queue_time.maximum, right.blocking.queue_time.maximum, descending)
         }
         RuntimeWorkerSort::AverageExecution => compare_optional_worker(
-            left.blocking.execution_time.mean_nanos(),
-            right.blocking.execution_time.mean_nanos(),
+            left.blocking.execution_time.mean(),
+            right.blocking.execution_time.mean(),
             descending,
         ),
         RuntimeWorkerSort::MaximumExecution => compare_optional_worker(
-            left.blocking.execution_time.max_nanos,
-            right.blocking.execution_time.max_nanos,
+            left.blocking.execution_time.maximum,
+            right.blocking.execution_time.maximum,
             descending,
         ),
     };
     ordering.then_with(|| left.worker_id.cmp(&right.worker_id))
 }
 
-pub(super) fn selected_runtime_worker_id(runtime: &super::data::RuntimeMonitorSnapshot, view: &RuntimeViewState) -> Option<u64> {
+pub(super) fn selected_runtime_worker_id(runtime: &seismograph_model::runtime::RuntimeSnapshot, view: &RuntimeViewState) -> Option<u64> {
     let runtime_id = runtime.selected_runtime(view.runtime_selected)?.runtime_id;
     let mut workers = runtime
         .workers
@@ -2791,7 +2777,7 @@ pub(super) fn selected_runtime_worker_id(runtime: &super::data::RuntimeMonitorSn
 }
 
 fn runtime_view_for_task_id(
-    runtime: &super::data::RuntimeMonitorSnapshot,
+    runtime: &seismograph_model::runtime::RuntimeSnapshot,
     mut view: RuntimeViewState,
     task_id: u64,
 ) -> Result<RuntimeViewState, String> {
@@ -2803,7 +2789,7 @@ fn runtime_view_for_task_id(
             task.task_id == task_id
                 && matches!(
                     task.kind,
-                    super::runtime::RuntimeTaskKind::Asynchronous | super::runtime::RuntimeTaskKind::Blocking
+                    seismograph_model::runtime::RuntimeTaskKind::Asynchronous | seismograph_model::runtime::RuntimeTaskKind::Blocking
                 )
         })
         .ok_or_else(|| {
@@ -2824,9 +2810,9 @@ fn runtime_view_for_task_id(
         .position(|candidate| candidate.runtime_id == task.runtime_id)
         .ok_or_else(|| format!("Runtime #{} for task #{task_id} is not retained.", task.runtime_id))?;
     let focus = match task.kind {
-        super::runtime::RuntimeTaskKind::Asynchronous => RuntimeWorkersFocus::Asynchronous,
-        super::runtime::RuntimeTaskKind::Blocking => RuntimeWorkersFocus::Blocking,
-        super::runtime::RuntimeTaskKind::Unknown => unreachable!("filtered above"),
+        seismograph_model::runtime::RuntimeTaskKind::Asynchronous => RuntimeWorkersFocus::Asynchronous,
+        seismograph_model::runtime::RuntimeTaskKind::Blocking => RuntimeWorkersFocus::Blocking,
+        seismograph_model::runtime::RuntimeTaskKind::Unknown => unreachable!("filtered above"),
     };
     let worker_id = task
         .worker_ids
@@ -2892,9 +2878,9 @@ fn runtime_view_for_task_id(
 }
 
 pub(super) fn selected_runtime_task<'a>(
-    runtime: &'a super::data::RuntimeMonitorSnapshot,
+    runtime: &'a seismograph_model::runtime::RuntimeSnapshot,
     view: &RuntimeViewState,
-) -> Option<&'a super::data::RuntimeTaskSummary> {
+) -> Option<&'a seismograph_model::runtime::RuntimeTaskSummary> {
     if !view.task_selected_explicitly {
         return None;
     }
@@ -2904,17 +2890,17 @@ pub(super) fn selected_runtime_task<'a>(
     tasks.get(view.task_selected.min(tasks.len().saturating_sub(1))).copied()
 }
 
-pub(super) fn sort_runtime_tasks(tasks: &mut Vec<&super::data::RuntimeTaskSummary>, view: RuntimeViewState) {
+pub(super) fn sort_runtime_tasks(tasks: &mut Vec<&seismograph_model::runtime::RuntimeTaskSummary>, view: RuntimeViewState) {
     let directed = |ordering: std::cmp::Ordering| {
         if view.task_sort_descending { ordering.reverse() } else { ordering }
     };
-    let optional = |left: Option<u64>, right: Option<u64>| match (left, right) {
+    let optional = |left: Option<std::time::Duration>, right: Option<std::time::Duration>| match (left, right) {
         (Some(left), Some(right)) => directed(left.cmp(&right)),
         (Some(_), None) => std::cmp::Ordering::Less,
         (None, Some(_)) => std::cmp::Ordering::Greater,
         (None, None) => std::cmp::Ordering::Equal,
     };
-    let spawn = |task: &super::data::RuntimeTaskSummary| match (task.origin_worker_id, task.worker_ids.first().copied()) {
+    let spawn = |task: &seismograph_model::runtime::RuntimeTaskSummary| match (task.origin_worker_id, task.worker_ids.first().copied()) {
         (None, _) => (0, 0, 0),
         (Some(origin), Some(worker)) if origin == worker => (1, worker, 0),
         (Some(origin), None) => (2, origin, 0),
@@ -2927,15 +2913,15 @@ pub(super) fn sort_runtime_tasks(tasks: &mut Vec<&super::data::RuntimeTaskSummar
             RuntimeTaskRowSort::Spawn => directed(spawn(left).cmp(&spawn(right))),
             RuntimeTaskRowSort::Operations => directed(left.operations.cmp(&right.operations)),
             RuntimeTaskRowSort::Polls => directed(left.metrics.poll_count.cmp(&right.metrics.poll_count)),
-            RuntimeTaskRowSort::MaximumPoll => optional(left.metrics.max_poll_nanos, right.metrics.max_poll_nanos),
-            RuntimeTaskRowSort::Queue => optional(left.blocking.queue_duration_nanos, right.blocking.queue_duration_nanos),
-            RuntimeTaskRowSort::Execution => optional(left.blocking.execution_duration_nanos, right.blocking.execution_duration_nanos),
+            RuntimeTaskRowSort::MaximumPoll => optional(left.metrics.maximum_poll, right.metrics.maximum_poll),
+            RuntimeTaskRowSort::Queue => optional(left.blocking.queue_duration, right.blocking.queue_duration),
+            RuntimeTaskRowSort::Execution => optional(left.blocking.execution_duration, right.blocking.execution_duration),
         };
         ordering.then_with(|| left.task_id.cmp(&right.task_id))
     });
 }
 
-pub(super) fn sorted_task_poll_orders(task: &super::data::RuntimeTaskSummary, view: RuntimeViewState) -> Vec<usize> {
+pub(super) fn sorted_task_poll_orders(task: &seismograph_model::runtime::RuntimeTaskSummary, view: RuntimeViewState) -> Vec<usize> {
     let mut polls = task.metrics.poll_executions.iter().enumerate().collect::<Vec<_>>();
     polls.sort_unstable_by(|(left_order, left), (right_order, right)| {
         let ordering = match view.poll_sort {
@@ -2945,7 +2931,7 @@ pub(super) fn sorted_task_poll_orders(task: &super::data::RuntimeTaskSummary, vi
                 .end
                 .saturating_sub(left.interval.start)
                 .cmp(&right.interval.end.saturating_sub(right.interval.start)),
-            TaskPollSort::SchedulingDelay => match (left.scheduling_delay_nanos, right.scheduling_delay_nanos) {
+            TaskPollSort::SchedulingDelay => match (left.scheduling_delay, right.scheduling_delay) {
                 (Some(left), Some(right)) => left.cmp(&right),
                 (Some(_), None) => std::cmp::Ordering::Less,
                 (None, Some(_)) => std::cmp::Ordering::Greater,
@@ -2967,12 +2953,13 @@ fn handle_runtime_task_key(code: KeyCode, view: &mut RuntimeViewState, snapshot:
         view.activity_scroll = 0;
         return true;
     }
-    let task = snapshot.and_then(|snapshot| selected_runtime_task(&snapshot.runtime, view));
+    let task = snapshot.and_then(|snapshot| selected_runtime_task(snapshot.model.runtime(), view));
     if view.detail_mode == RuntimeDetailMode::Group && !view.group_selected_explicitly {
         return false;
     }
     if view.detail_mode == RuntimeDetailMode::Events {
-        let events = snapshot.and_then(|snapshot| task.and_then(|task| snapshot.task_events.tasks.get(&(task.runtime_id, task.task_id))));
+        let events =
+            snapshot.and_then(|snapshot| task.and_then(|task| snapshot.model.task_events().tasks.get(&(task.runtime_id, task.task_id))));
         if code == KeyCode::Backspace && view.events.focus == TaskEventsFocus::Operations {
             view.detail_mode = RuntimeDetailMode::Task;
             return true;
@@ -3005,7 +2992,7 @@ fn handle_runtime_task_key(code: KeyCode, view: &mut RuntimeViewState, snapshot:
     true
 }
 
-fn handle_task_polls_key(code: KeyCode, view: &mut RuntimeViewState, task: &super::data::RuntimeTaskSummary) -> bool {
+fn handle_task_polls_key(code: KeyCode, view: &mut RuntimeViewState, task: &seismograph_model::runtime::RuntimeTaskSummary) -> bool {
     if code == KeyCode::Backspace {
         view.selected_poll = None;
         view.detail_mode = RuntimeDetailMode::Task;
@@ -3030,7 +3017,11 @@ fn handle_task_polls_key(code: KeyCode, view: &mut RuntimeViewState, task: &supe
     true
 }
 
-fn handle_task_events_key(code: KeyCode, view: &mut TaskEventsViewState, task: Option<&super::task_events::TaskEventSummary>) -> bool {
+fn handle_task_events_key(
+    code: KeyCode,
+    view: &mut TaskEventsViewState,
+    task: Option<&seismograph_model::task_events::TaskEventSummary>,
+) -> bool {
     let operation = task.and_then(|task| {
         task.operations
             .get(view.operation_selected.min(task.operations.len().saturating_sub(1)))
@@ -3080,7 +3071,7 @@ fn handle_task_events_key(code: KeyCode, view: &mut TaskEventsViewState, task: O
 }
 
 fn handle_io_key(code: KeyCode, view: &mut IoViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let io = snapshot.map(|snapshot| &snapshot.io);
+    let io = snapshot.map(|snapshot| snapshot.model.io());
     let resource = io.and_then(|io| io.resources.get(view.resource_selected));
     match code {
         KeyCode::Up => match view.focus {
@@ -3114,7 +3105,7 @@ fn handle_io_key(code: KeyCode, view: &mut IoViewState, snapshot: Option<&Captur
 }
 
 fn handle_cache_key(code: KeyCode, view: &mut CacheViewState, snapshot: Option<&CapturedSnapshot>) -> bool {
-    let cache = snapshot.map(|snapshot| &snapshot.cache);
+    let cache = snapshot.map(|snapshot| snapshot.model.cache());
     let tier = cache.and_then(|cache| cache.tiers.get(view.tier_selected));
     match code {
         KeyCode::Up => match view.focus {
@@ -3235,7 +3226,6 @@ pub(super) fn format_sampling_percentage(sampling_one_in: u32) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::super::data::{CacheMonitorSnapshot, IoMonitorSnapshot, PrimitiveSnapshot, RuntimeMonitorSnapshot, ThreadSnapshot};
     use super::*;
 
     #[test]
@@ -3477,18 +3467,14 @@ mod tests {
                 .collect(),
         }));
         let capture = CapturedSnapshot {
+            model: runtime
+                .model
+                .with_allocations(Some(seismograph_model::allocations::AllocationSnapshot::from_source(&source))),
             native: None,
             mimalloc: None,
             memory: None,
-            allocations: Some(super::super::data::AllocationSnapshot::from_snapshot(&source)),
             heap_error: None,
-            primitives: runtime.primitives,
-            runtime: runtime.runtime,
-            io: runtime.io,
-            cache: runtime.cache,
             hotspots: std::sync::OnceLock::new(),
-            threads: runtime.threads,
-            task_events: runtime.task_events,
             captured_at: None,
             captured_instant: None,
             filter_index: None,
@@ -3502,8 +3488,8 @@ mod tests {
         let (_, capture) = populated_navigation_fixture();
         assert_eq!(
             (
-                capture.allocations.as_ref().unwrap().records.len(),
-                capture.allocations.as_ref().unwrap().hotspots.len()
+                capture.model.allocations().unwrap().records.len(),
+                capture.model.allocations().unwrap().hotspots.len()
             ),
             (4, 2)
         );
@@ -3545,7 +3531,7 @@ mod tests {
         use std::sync::Arc;
 
         let (source, mut capture) = populated_navigation_fixture();
-        let operation_index = capture.threads.threads[0]
+        let operation_index = capture.model.thread_summary().threads[0]
             .operations
             .iter()
             .position(|operation| operation.events > 0)
@@ -3580,7 +3566,7 @@ mod tests {
                 ThreadFocus::Operations => {
                     assert_eq!(
                         thread.operation_selected,
-                        capture.threads.threads[0].operations.len().saturating_sub(1).min(1)
+                        capture.model.thread_summary().threads[0].operations.len().saturating_sub(1).min(1)
                     );
                 }
                 _ => unreachable!(),
@@ -3664,7 +3650,7 @@ mod tests {
                 .collect(),
             ..Events::default()
         };
-        let snapshot = super::super::task_events::TaskEventsSnapshot::from_events(&events, &[], None);
+        let snapshot = seismograph_model::task_events::TaskEventsSnapshot::from_events(&events, &[], None);
         let task = &snapshot.tasks[&(1, 1)];
         assert_eq!(
             task.operations
@@ -3695,25 +3681,12 @@ mod tests {
 
     fn empty_capture() -> Box<CapturedSnapshot> {
         Box::new(CapturedSnapshot {
+            model: seismograph_model::Snapshot::default(),
             native: None,
             mimalloc: None,
             memory: None,
-            allocations: None,
             heap_error: None,
-            primitives: PrimitiveSnapshot {
-                total_events: 0,
-                lost_events: 0,
-                groups: Vec::new(),
-            },
-            runtime: RuntimeMonitorSnapshot::default(),
-            task_events: super::super::task_events::TaskEventsSnapshot::default(),
-            io: IoMonitorSnapshot::default(),
-            cache: CacheMonitorSnapshot::default(),
             hotspots: std::sync::OnceLock::new(),
-            threads: ThreadSnapshot {
-                threads: Vec::new(),
-                hidden_internal_threads: 0,
-            },
             captured_at: Some(SystemTime::UNIX_EPOCH),
             captured_instant: Some(Instant::now()),
             filter_index: None,
@@ -4415,24 +4388,24 @@ mod tests {
 
     #[test]
     fn runtime_poll_keyboard_navigation_follows_visible_sort_order() {
-        let task = super::super::runtime::RuntimeTaskSummary {
+        let task = seismograph_model::runtime::RuntimeTaskSummary {
             runtime_id: 1,
             task_id: 7,
-            kind: super::super::runtime::RuntimeTaskKind::Asynchronous,
+            kind: seismograph_model::runtime::RuntimeTaskKind::Asynchronous,
             worker_ids: vec![1],
-            metrics: super::super::runtime_timeline::ExecutionMetrics {
+            metrics: seismograph_model::timeline::ExecutionMetrics {
                 poll_executions: vec![
-                    super::super::runtime_timeline::PollExecution {
-                        interval: super::super::runtime_timeline::Interval { start: 0, end: 8 },
-                        scheduling_delay_nanos: Some(5),
+                    seismograph_model::timeline::PollExecution {
+                        interval: seismograph_model::timeline::Interval { start: 0, end: 8 },
+                        scheduling_delay: Some(std::time::Duration::from_nanos(5)),
                     },
-                    super::super::runtime_timeline::PollExecution {
-                        interval: super::super::runtime_timeline::Interval { start: 10, end: 11 },
-                        scheduling_delay_nanos: Some(1),
+                    seismograph_model::timeline::PollExecution {
+                        interval: seismograph_model::timeline::Interval { start: 10, end: 11 },
+                        scheduling_delay: Some(std::time::Duration::from_nanos(1)),
                     },
-                    super::super::runtime_timeline::PollExecution {
-                        interval: super::super::runtime_timeline::Interval { start: 20, end: 24 },
-                        scheduling_delay_nanos: None,
+                    seismograph_model::timeline::PollExecution {
+                        interval: seismograph_model::timeline::Interval { start: 20, end: 24 },
+                        scheduling_delay: None,
                     },
                 ],
                 ..Default::default()
@@ -4440,25 +4413,29 @@ mod tests {
             ..Default::default()
         };
         let mut capture = empty_capture();
-        capture.runtime = super::super::runtime::RuntimeMonitorSnapshot {
-            runtimes: vec![super::super::runtime::RuntimeSummary {
-                runtime_id: 1,
-                name: "test".into(),
-            }],
-            workers: vec![super::super::runtime::RuntimeWorkerSummary {
-                runtime_id: 1,
-                worker_id: Some(1),
-                role: "Core".into(),
-                tasks: vec![task],
+        capture.model = seismograph_model::Snapshot::from_models(
+            seismograph_model::runtime::RuntimeSnapshot {
+                runtimes: vec![seismograph_model::runtime::RuntimeSummary {
+                    runtime_id: 1,
+                    name: "test".into(),
+                }],
+                workers: vec![seismograph_model::runtime::RuntimeWorkerSummary {
+                    runtime_id: 1,
+                    worker_id: Some(1),
+                    role: "Core".into(),
+                    tasks: vec![task],
+                    ..Default::default()
+                }],
+                asynchronous_groups: vec![seismograph_model::runtime::AsynchronousTaskGroupSummary {
+                    runtime_id: 1,
+                    worker_id: Some(1),
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
-            asynchronous_groups: vec![super::super::runtime::AsynchronousTaskGroupSummary {
-                runtime_id: 1,
-                worker_id: Some(1),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
+            },
+            seismograph_model::threads::Threads::default(),
+            seismograph_model::task_events::TaskEventsSnapshot::default(),
+        );
         let mut view = RuntimeViewState {
             section: RuntimeSectionFocus::GroupTasks,
             group_selected_explicitly: true,
@@ -4480,41 +4457,41 @@ mod tests {
 
     #[test]
     fn runtime_group_selection_uses_the_same_sorted_order_as_the_table() {
-        let runtime = super::super::runtime::RuntimeMonitorSnapshot {
-            runtimes: vec![super::super::runtime::RuntimeSummary {
+        let runtime = seismograph_model::runtime::RuntimeSnapshot {
+            runtimes: vec![seismograph_model::runtime::RuntimeSummary {
                 runtime_id: 1,
                 name: "test".into(),
             }],
-            workers: vec![super::super::runtime::RuntimeWorkerSummary {
+            workers: vec![seismograph_model::runtime::RuntimeWorkerSummary {
                 runtime_id: 1,
                 worker_id: Some(2),
                 role: "Core".into(),
-                tasks: vec![super::super::runtime::RuntimeTaskSummary {
+                tasks: vec![seismograph_model::runtime::RuntimeTaskSummary {
                     runtime_id: 1,
                     task_id: 250,
                     type_descriptor_id: Some(250),
                     worker_ids: vec![2],
-                    kind: super::super::runtime::RuntimeTaskKind::Asynchronous,
+                    kind: seismograph_model::runtime::RuntimeTaskKind::Asynchronous,
                     ..Default::default()
                 }],
                 ..Default::default()
             }],
             asynchronous_groups: vec![
-                super::super::runtime::AsynchronousTaskGroupSummary {
+                seismograph_model::runtime::AsynchronousTaskGroupSummary {
                     runtime_id: 1,
                     worker_id: Some(2),
                     type_descriptor_id: Some(1),
-                    outcomes: super::super::runtime::TaskOutcomeSummary {
+                    outcomes: seismograph_model::runtime::TaskOutcomeSummary {
                         tasks: 1,
                         ..Default::default()
                     },
                     ..Default::default()
                 },
-                super::super::runtime::AsynchronousTaskGroupSummary {
+                seismograph_model::runtime::AsynchronousTaskGroupSummary {
                     runtime_id: 1,
                     worker_id: Some(2),
                     type_descriptor_id: Some(250),
-                    outcomes: super::super::runtime::TaskOutcomeSummary {
+                    outcomes: seismograph_model::runtime::TaskOutcomeSummary {
                         tasks: 250,
                         ..Default::default()
                     },
@@ -4531,7 +4508,7 @@ mod tests {
 
         assert_eq!(
             selected_runtime_group(&runtime, &view),
-            Some((1, Some(2), Some(250), super::super::runtime::RuntimeTaskKind::Asynchronous))
+            Some((1, Some(2), Some(250), seismograph_model::runtime::RuntimeTaskKind::Asynchronous))
         );
         let searched = runtime_view_for_task_id(&runtime, view, 250).unwrap();
         assert_eq!(
@@ -4548,24 +4525,24 @@ mod tests {
 
     #[test]
     fn changing_sorted_async_worker_refreshes_and_clamps_the_task_type() {
-        let worker = |worker_id, polls| super::super::runtime::RuntimeWorkerSummary {
+        let worker = |worker_id, polls| seismograph_model::runtime::RuntimeWorkerSummary {
             runtime_id: 1,
             worker_id: Some(worker_id),
             role: "Core".into(),
-            metrics: super::super::runtime_timeline::ExecutionMetrics {
+            metrics: seismograph_model::timeline::ExecutionMetrics {
                 poll_count: polls,
                 ..Default::default()
             },
             ..Default::default()
         };
-        let group = |worker_id, descriptor| super::super::runtime::AsynchronousTaskGroupSummary {
+        let group = |worker_id, descriptor| seismograph_model::runtime::AsynchronousTaskGroupSummary {
             runtime_id: 1,
             worker_id: Some(worker_id),
             type_descriptor_id: Some(descriptor),
             ..Default::default()
         };
-        let runtime = super::super::runtime::RuntimeMonitorSnapshot {
-            runtimes: vec![super::super::runtime::RuntimeSummary {
+        let runtime = seismograph_model::runtime::RuntimeSnapshot {
+            runtimes: vec![seismograph_model::runtime::RuntimeSummary {
                 runtime_id: 1,
                 name: "test".into(),
             }],
@@ -4582,12 +4559,12 @@ mod tests {
 
         assert_eq!(
             selected_runtime_group(&runtime, &view),
-            Some((1, Some(2), Some(20), super::super::runtime::RuntimeTaskKind::Asynchronous))
+            Some((1, Some(2), Some(20), seismograph_model::runtime::RuntimeTaskKind::Asynchronous))
         );
         view.asynchronous_selected = 1;
         assert_eq!(
             selected_runtime_group(&runtime, &view),
-            Some((1, Some(1), Some(11), super::super::runtime::RuntimeTaskKind::Asynchronous))
+            Some((1, Some(1), Some(11), seismograph_model::runtime::RuntimeTaskKind::Asynchronous))
         );
     }
 

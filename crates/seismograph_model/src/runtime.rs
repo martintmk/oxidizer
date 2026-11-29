@@ -1,156 +1,170 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
+#![expect(
+    missing_docs,
+    reason = "extracted field-based runtime records retain their existing self-describing compatibility surface"
+)]
+
 //! Runtime rows aggregate retained events, never the source's lifetime counters.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::Duration;
 
 use seismograph::recorder::event::{EventKind, Events};
-use seismograph_runtime::model::{RuntimeModel, TaskKind, TaskState};
 use seismograph_runtime::snapshot::{Snapshot, WorkerState};
 
-use super::data::{AllocationStackFilter, primitive_stack};
-use super::runtime_timeline::{ExecutionMetrics, Interval, TimeWindow, union};
+pub use crate::runtime_state::{AsynchronousTask, BlockingTask, Runtime, RuntimeModel, Task, TaskKind, TaskPoll, TaskState, Worker};
+use crate::stack::{AllocationStackFilter, primitive_stack};
+use crate::timeline::{ExecutionMetrics, Interval, TimeWindow, union};
 
 /// A bounded, common axis keeps old source metadata from stretching a chart over
 /// the process lifetime. Ages retain their full value independently of this cap.
 const MAX_WINDOW_NANOS: u64 = 60_000_000_000;
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct RuntimeMonitorSnapshot {
-    pub(super) total_events: u64,
-    pub(super) retained_events: u64,
-    pub(super) lost_events: u64,
-    pub(super) runtime_events: u64,
-    pub(super) source_present: bool,
-    pub(super) runtimes: Vec<RuntimeSummary>,
-    pub(super) workers: Vec<RuntimeWorkerSummary>,
-    pub(super) asynchronous_groups: Vec<AsynchronousTaskGroupSummary>,
-    pub(super) blocking_groups: Vec<BlockingTaskGroupSummary>,
-    pub(super) unclassified_tasks: u64,
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RuntimeSnapshot {
+    pub total_events: u64,
+    pub retained_events: u64,
+    pub lost_events: u64,
+    pub runtime_events: u64,
+    pub source_present: bool,
+    pub runtimes: Vec<RuntimeSummary>,
+    pub workers: Vec<RuntimeWorkerSummary>,
+    pub asynchronous_groups: Vec<AsynchronousTaskGroupSummary>,
+    pub blocking_groups: Vec<BlockingTaskGroupSummary>,
+    pub unclassified_tasks: u64,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct RuntimeSummary {
-    pub(super) runtime_id: u64,
-    pub(super) name: String,
+pub struct RuntimeSummary {
+    pub runtime_id: u64,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct TaskOutcomeSummary {
-    pub(super) tasks: u64,
-    pub(super) active: u64,
-    pub(super) completed: u64,
-    pub(super) canceled: u64,
-    pub(super) panicked: u64,
-    pub(super) workers: u64,
+pub struct TaskOutcomeSummary {
+    pub tasks: u64,
+    pub active: u64,
+    pub completed: u64,
+    pub canceled: u64,
+    pub panicked: u64,
+    pub workers: u64,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct DurationSummary {
-    pub(super) samples: u64,
-    pub(super) total_nanos: u64,
-    pub(super) max_nanos: Option<u64>,
+pub struct DurationSummary {
+    pub samples: u64,
+    pub total: Duration,
+    pub maximum: Option<Duration>,
 }
 
 impl DurationSummary {
-    pub(super) fn mean_nanos(&self) -> Option<u64> {
-        (self.samples != 0).then(|| self.total_nanos / self.samples)
+    #[must_use]
+    pub fn mean(&self) -> Option<Duration> {
+        (self.samples != 0).then(|| duration_from_nanos(self.total.as_nanos() / u128::from(self.samples)))
     }
 
-    fn observe(&mut self, value: Option<u64>) {
+    fn observe(&mut self, value: Option<Duration>) {
         let Some(value) = value else { return };
         self.samples = self.samples.saturating_add(1);
-        self.total_nanos = self.total_nanos.saturating_add(value);
-        self.max_nanos = Some(self.max_nanos.map_or(value, |maximum| maximum.max(value)));
+        self.total = self.total.saturating_add(value);
+        self.maximum = Some(self.maximum.map_or(value, |maximum| maximum.max(value)));
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct AsynchronousTaskGroupSummary {
-    pub(super) runtime_id: u64,
-    pub(super) worker_id: Option<u64>,
-    pub(super) type_descriptor_id: Option<u64>,
-    pub(super) spawned_at: Option<String>,
-    pub(super) body_size_bytes: Option<u64>,
-    pub(super) outcomes: TaskOutcomeSummary,
-    pub(super) polls: u64,
-    pub(super) ready_time: DurationSummary,
-    pub(super) poll_time: DurationSummary,
-    pub(super) ready_samples: Vec<u64>,
-    pub(super) poll_samples: Vec<u64>,
+fn duration_from_nanos(nanos: u128) -> Duration {
+    const NANOS_PER_SECOND: u128 = 1_000_000_000;
+    let seconds = u64::try_from(nanos / NANOS_PER_SECOND).unwrap_or(u64::MAX);
+    let subsecond = u32::try_from(nanos % NANOS_PER_SECOND).expect("nanosecond remainder is less than one second");
+    Duration::new(seconds, subsecond)
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct BlockingTaskGroupSummary {
-    pub(super) runtime_id: u64,
-    pub(super) worker_id: Option<u64>,
-    pub(super) type_descriptor_id: Option<u64>,
-    pub(super) spawned_at: Option<String>,
-    pub(super) body_size_bytes: Option<u64>,
-    pub(super) outcomes: TaskOutcomeSummary,
-    pub(super) executions: u64,
-    pub(super) queue_time: DurationSummary,
-    pub(super) execution_time: DurationSummary,
-    pub(super) queue_samples: Vec<u64>,
-    pub(super) execution_samples: Vec<u64>,
+pub struct AsynchronousTaskGroupSummary {
+    pub runtime_id: u64,
+    pub worker_id: Option<u64>,
+    pub type_descriptor_id: Option<u64>,
+    pub spawned_at: Option<String>,
+    pub body_size_bytes: Option<u64>,
+    pub outcomes: TaskOutcomeSummary,
+    pub polls: u64,
+    pub ready_time: DurationSummary,
+    pub poll_time: DurationSummary,
+    pub ready_samples: Vec<Duration>,
+    pub poll_samples: Vec<Duration>,
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct BlockingWorkerSummary {
-    pub(super) executions: u64,
-    pub(super) succeeded: u64,
-    pub(super) canceled: u64,
-    pub(super) panicked: u64,
-    pub(super) queue_time: DurationSummary,
-    pub(super) execution_time: DurationSummary,
+pub struct BlockingTaskGroupSummary {
+    pub runtime_id: u64,
+    pub worker_id: Option<u64>,
+    pub type_descriptor_id: Option<u64>,
+    pub spawned_at: Option<String>,
+    pub body_size_bytes: Option<u64>,
+    pub outcomes: TaskOutcomeSummary,
+    pub executions: u64,
+    pub queue_time: DurationSummary,
+    pub execution_time: DurationSummary,
+    pub queue_samples: Vec<Duration>,
+    pub execution_samples: Vec<Duration>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct RuntimeWorkerSummary {
-    pub(super) runtime_id: u64,
-    pub(super) runtime_name: String,
-    pub(super) worker_id: Option<u64>,
-    pub(super) role: String,
-    pub(super) state: String,
-    pub(super) thread_id: Option<u64>,
-    pub(super) thread_name: String,
-    pub(super) current_task: Option<u64>,
-    pub(super) park_events: u64,
-    pub(super) unpark_events: u64,
-    pub(super) observed_tasks: usize,
-    pub(super) task_types: usize,
-    pub(super) metrics: ExecutionMetrics,
-    pub(super) blocking: BlockingWorkerSummary,
-    pub(super) scheduling_time: DurationSummary,
-    pub(super) scheduling_samples: Vec<u64>,
-    pub(super) ready_time: DurationSummary,
-    pub(super) window: Option<TimeWindow>,
-    pub(super) tasks: Vec<RuntimeTaskSummary>,
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct BlockingWorkerSummary {
+    pub executions: u64,
+    pub succeeded: u64,
+    pub canceled: u64,
+    pub panicked: u64,
+    pub queue_time: DurationSummary,
+    pub execution_time: DurationSummary,
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
-pub(super) struct RuntimeTaskSummary {
-    pub(super) task_id: u64,
-    pub(super) runtime_id: u64,
-    pub(super) parent_id: Option<u64>,
-    pub(super) origin_worker_id: Option<u64>,
-    pub(super) type_descriptor_id: Option<u64>,
-    pub(super) future_size_bytes: Option<u64>,
-    pub(super) operations: u64,
-    pub(super) state: String,
-    pub(super) worker_ids: Vec<u64>,
-    pub(super) kind: RuntimeTaskKind,
-    pub(super) blocking: BlockingTaskSummary,
-    pub(super) spawned_at: Option<String>,
-    pub(super) spawn_stack: Vec<String>,
-    pub(super) metrics: ExecutionMetrics,
-    pub(super) activity: TaskActivitySummary,
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RuntimeWorkerSummary {
+    pub runtime_id: u64,
+    pub runtime_name: String,
+    pub worker_id: Option<u64>,
+    pub role: String,
+    pub state: String,
+    pub thread_id: Option<u64>,
+    pub thread_name: String,
+    pub current_task: Option<u64>,
+    pub park_events: u64,
+    pub unpark_events: u64,
+    pub observed_tasks: usize,
+    pub task_types: usize,
+    pub metrics: ExecutionMetrics,
+    pub blocking: BlockingWorkerSummary,
+    pub scheduling_time: DurationSummary,
+    pub scheduling_samples: Vec<Duration>,
+    pub ready_time: DurationSummary,
+    pub window: Option<TimeWindow>,
+    pub tasks: Vec<RuntimeTaskSummary>,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct RuntimeTaskSummary {
+    pub task_id: u64,
+    pub runtime_id: u64,
+    pub parent_id: Option<u64>,
+    pub origin_worker_id: Option<u64>,
+    pub type_descriptor_id: Option<u64>,
+    pub future_size_bytes: Option<u64>,
+    pub operations: u64,
+    pub state: String,
+    pub worker_ids: Vec<u64>,
+    pub kind: RuntimeTaskKind,
+    pub blocking: BlockingTaskSummary,
+    pub spawned_at: Option<String>,
+    pub spawn_stack: Vec<String>,
+    pub metrics: ExecutionMetrics,
+    pub activity: TaskActivitySummary,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) enum RuntimeTaskKind {
+pub enum RuntimeTaskKind {
     Asynchronous,
     Blocking,
     #[default]
@@ -158,19 +172,19 @@ pub(super) enum RuntimeTaskKind {
 }
 
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct BlockingTaskSummary {
-    pub(super) started: bool,
-    pub(super) queue_duration_nanos: Option<u64>,
-    pub(super) execution_duration_nanos: Option<u64>,
+pub struct BlockingTaskSummary {
+    pub started: bool,
+    pub queue_duration: Option<Duration>,
+    pub execution_duration: Option<Duration>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(super) struct TaskActivitySummary {
-    pub(super) state: String,
-    pub(super) running_for: Option<u64>,
-    pub(super) ready_for: Option<u64>,
-    pub(super) poll_worker_id: Option<u64>,
-    pub(super) repoll_requested: bool,
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TaskActivitySummary {
+    pub state: String,
+    pub running_for: Option<Duration>,
+    pub ready_for: Option<Duration>,
+    pub poll_worker_id: Option<u64>,
+    pub repoll_requested: bool,
 }
 
 impl Default for TaskActivitySummary {
@@ -192,10 +206,10 @@ struct TaskBuilder {
     executed: BTreeSet<Option<u64>>,
     metrics: BTreeMap<Option<u64>, ExecutionMetrics>,
     ready: Vec<Interval>,
-    ready_samples: Vec<u64>,
+    ready_samples: Vec<Duration>,
     ready_at: Option<u64>,
-    poll_scheduling_delays: BTreeMap<Option<u64>, Option<u64>>,
-    wake_samples: Vec<u64>,
+    poll_scheduling_delays: BTreeMap<Option<u64>, Option<Duration>>,
+    wake_samples: Vec<Duration>,
     unassigned_poll: Option<Interval>,
     matching_poll_workers: BTreeSet<u64>,
 }
@@ -207,7 +221,7 @@ struct TaskOutcomeBuilder {
 }
 
 impl TaskOutcomeBuilder {
-    fn observe(&mut self, task: &seismograph_runtime::model::Task, worker_id: Option<u64>) {
+    fn observe(&mut self, task: &Task, worker_id: Option<u64>) {
         self.summary.tasks = self.summary.tasks.saturating_add(1);
         match task.state {
             TaskState::Queued | TaskState::Running | TaskState::Waiting => {
@@ -234,8 +248,8 @@ struct AsynchronousTaskGroupBuilder {
     polls: u64,
     ready_time: DurationSummary,
     poll_time: DurationSummary,
-    ready_samples: Vec<u64>,
-    poll_samples: Vec<u64>,
+    ready_samples: Vec<Duration>,
+    poll_samples: Vec<Duration>,
 }
 
 #[derive(Default)]
@@ -245,12 +259,12 @@ struct BlockingTaskGroupBuilder {
     executions: u64,
     queue_time: DurationSummary,
     execution_time: DurationSummary,
-    queue_samples: Vec<u64>,
-    execution_samples: Vec<u64>,
+    queue_samples: Vec<Duration>,
+    execution_samples: Vec<Duration>,
 }
 
 fn observe_task_group(
-    task: &seismograph_runtime::model::Task,
+    task: &Task,
     descriptor: Option<u64>,
     asynchronous_groups: &mut BTreeMap<(u64, Option<u64>, Option<u64>), AsynchronousTaskGroupBuilder>,
     blocking_groups: &mut BTreeMap<(u64, Option<u64>, Option<u64>), BlockingTaskGroupBuilder>,
@@ -275,8 +289,8 @@ fn observe_task_group(
                     .filter(|poll| poll.worker.map(seismograph::recorder::runtime::WorkerId::get) == worker_id)
                 {
                     group.polls = group.polls.saturating_add(1);
-                    group.poll_time.observe(poll.duration_nanos);
-                    if let Some(duration) = poll.duration_nanos {
+                    group.poll_time.observe(poll.duration);
+                    if let Some(duration) = poll.duration {
                         group.poll_samples.push(duration);
                     }
                 }
@@ -288,12 +302,12 @@ fn observe_task_group(
             group.outcomes.observe(task, worker_id);
             group.body_sizes.extend(task.body_size);
             group.executions = group.executions.saturating_add(u64::from(blocking.started_at.is_some()));
-            group.queue_time.observe(blocking.queue_duration_nanos);
-            group.execution_time.observe(blocking.duration_nanos);
-            if let Some(duration) = blocking.queue_duration_nanos {
+            group.queue_time.observe(blocking.queue_duration);
+            group.execution_time.observe(blocking.duration);
+            if let Some(duration) = blocking.queue_duration {
                 group.queue_samples.push(duration);
             }
-            if let Some(duration) = blocking.duration_nanos {
+            if let Some(duration) = blocking.duration {
                 group.execution_samples.push(duration);
             }
         }
@@ -369,7 +383,7 @@ fn only_value(values: &BTreeSet<u64>) -> Option<u64> {
 
 impl TaskBuilder {
     fn scheduling_delay_observed(&mut self, timestamp: u64, duration: u64) {
-        self.ready_samples.push(duration);
+        self.ready_samples.push(Duration::from_nanos(duration));
         if timestamp != 0
             && let Some(start) = timestamp.checked_sub(duration)
         {
@@ -391,11 +405,11 @@ impl TaskBuilder {
         match flag {
             2 => {
                 self.ready.push(Interval { start, end: timestamp });
-                self.ready_samples.push(duration);
+                self.ready_samples.push(Duration::from_nanos(duration));
             }
             // Raw wake latency can include the preceding running poll.
             // Keep it useful, but never draw it as pure queue waiting.
-            1 => self.wake_samples.push(duration),
+            1 => self.wake_samples.push(Duration::from_nanos(duration)),
             _ => {}
         }
     }
@@ -414,12 +428,12 @@ fn observe_ready_delay(
     let worker = workers
         .entry((runtime_id, worker_id))
         .or_insert_with(|| worker_row(runtime_id, worker_id));
-    worker.ready_time.observe(Some(duration));
-    worker.scheduling_time.observe(Some(duration));
-    worker.scheduling_samples.push(duration);
+    worker.ready_time.observe(Some(Duration::from_nanos(duration)));
+    worker.scheduling_time.observe(Some(Duration::from_nanos(duration)));
+    worker.scheduling_samples.push(Duration::from_nanos(duration));
     let group = groups.entry((runtime_id, worker_id, descriptor)).or_default();
-    group.ready_time.observe(Some(duration));
-    group.ready_samples.push(duration);
+    group.ready_time.observe(Some(Duration::from_nanos(duration)));
+    group.ready_samples.push(Duration::from_nanos(duration));
 }
 
 #[derive(Default)]
@@ -504,8 +518,8 @@ fn seed_runtime_model(events: &Events, source: Option<&Snapshot>) -> RuntimeSeed
                             .or_insert_with(|| worker_row(task.runtime_id.get(), Some(worker.get())))
                             .blocking;
                         summary.executions = summary.executions.saturating_add(u64::from(blocking.started_at.is_some()));
-                        summary.queue_time.observe(blocking.queue_duration_nanos);
-                        summary.execution_time.observe(blocking.duration_nanos);
+                        summary.queue_time.observe(blocking.queue_duration);
+                        summary.execution_time.observe(blocking.duration);
                         match task.state {
                             TaskState::Completed => summary.succeeded = summary.succeeded.saturating_add(1),
                             TaskState::Cancelled => summary.canceled = summary.canceled.saturating_add(1),
@@ -534,8 +548,8 @@ fn seed_runtime_model(events: &Events, source: Option<&Snapshot>) -> RuntimeSeed
                     blocking: match &task.kind {
                         TaskKind::Blocking(blocking) => BlockingTaskSummary {
                             started: blocking.started_at.is_some(),
-                            queue_duration_nanos: blocking.queue_duration_nanos,
-                            execution_duration_nanos: blocking.duration_nanos,
+                            queue_duration: blocking.queue_duration,
+                            execution_duration: blocking.duration,
                         },
                         _ => BlockingTaskSummary::default(),
                     },
@@ -571,12 +585,14 @@ const fn task_state(state: TaskState) -> &'static str {
     }
 }
 
-impl RuntimeMonitorSnapshot {
-    pub(super) fn selected_runtime(&self, selected: usize) -> Option<&RuntimeSummary> {
+impl RuntimeSnapshot {
+    #[must_use]
+    pub fn selected_runtime(&self, selected: usize) -> Option<&RuntimeSummary> {
         self.runtimes.get(selected.min(self.runtimes.len().saturating_sub(1)))
     }
 
-    pub(super) fn tasks_for_group(
+    #[must_use]
+    pub fn tasks_for_group(
         &self,
         runtime_id: u64,
         worker_id: Option<u64>,
@@ -601,11 +617,7 @@ impl RuntimeMonitorSnapshot {
         clippy::too_many_lines,
         reason = "runtime event projection keeps task and aggregate updates in one ordered pass"
     )]
-    pub(super) fn from_events(
-        events: &Events,
-        source: Option<&Snapshot>,
-        addresses: &[seismograph_rallocator::callers::AddressLookup],
-    ) -> Self {
+    pub fn from_events(events: &Events, source: Option<&Snapshot>, addresses: &[seismograph_rallocator::callers::AddressLookup]) -> Self {
         let lookups = addresses.iter().map(|lookup| (lookup.address, lookup)).collect::<HashMap<_, _>>();
         let thread_names = runtime_thread_names(events);
         let RuntimeSeed {
@@ -662,7 +674,7 @@ impl RuntimeMonitorSnapshot {
                         .or_else(|| (runtime.value_1 == 2).then_some(runtime.value_0));
                     if let Some(delay) = delay {
                         task.scheduling_delay_observed(timestamp, delay);
-                        task.poll_scheduling_delays.insert(worker_id, Some(delay));
+                        task.poll_scheduling_delays.insert(worker_id, Some(Duration::from_nanos(delay)));
                     } else {
                         task.poll_scheduling_delays.entry(worker_id).or_insert(None);
                     }
@@ -676,22 +688,23 @@ impl RuntimeMonitorSnapshot {
                 }
                 EventKind::TaskMaterialized if task.row.kind == RuntimeTaskKind::Asynchronous => {
                     task.scheduling_delay_observed(timestamp, runtime.value_0);
-                    task.poll_scheduling_delays.insert(worker_id, Some(runtime.value_0));
+                    task.poll_scheduling_delays
+                        .insert(worker_id, Some(Duration::from_nanos(runtime.value_0)));
                     Some(runtime.value_0)
                 }
                 EventKind::TaskPollFinished => {
                     task.executed.insert(worker_id);
-                    let scheduling_delay_nanos = task.poll_scheduling_delays.remove(&worker_id).flatten();
+                    let scheduling_delay = task.poll_scheduling_delays.remove(&worker_id).flatten();
                     let metrics = task.metrics.entry(worker_id).or_default();
-                    metrics.poll_samples.push(runtime.value_0);
+                    metrics.poll_samples.push(Duration::from_nanos(runtime.value_0));
                     if timestamp != 0
                         && let Some(start) = timestamp.checked_sub(runtime.value_0)
                     {
                         let poll = Interval { start, end: timestamp };
                         metrics.polls.push(poll);
-                        metrics.poll_executions.push(super::runtime_timeline::PollExecution {
+                        metrics.poll_executions.push(crate::timeline::PollExecution {
                             interval: poll,
-                            scheduling_delay_nanos,
+                            scheduling_delay,
                         });
                     }
                     None
@@ -739,7 +752,7 @@ impl RuntimeMonitorSnapshot {
     }
 
     /// Filtering changes evidence, not the denominator of the displayed capture.
-    pub(super) fn set_windows(&mut self, windows: &BTreeMap<u64, TimeWindow>) {
+    pub fn set_windows(&mut self, windows: &BTreeMap<u64, TimeWindow>) {
         for worker in &mut self.workers {
             worker.window = windows.get(&worker.runtime_id).copied();
         }
@@ -788,8 +801,8 @@ fn distribute_tasks(workers: &mut Workers, tasks: BTreeMap<(u64, u64), TaskBuild
             assignments.insert(None);
         }
         let ready: Arc<[Interval]> = union(&task.ready).into();
-        let ready_samples: Arc<[u64]> = task.ready_samples.into();
-        let wake_samples: Arc<[u64]> = task.wake_samples.into();
+        let ready_samples: Arc<[Duration]> = task.ready_samples.into();
+        let wake_samples: Arc<[Duration]> = task.wake_samples.into();
         for worker_id in assignments {
             let worker = workers
                 .entry((runtime_id, worker_id))
@@ -829,7 +842,8 @@ fn worker_state(state: WorkerState) -> String {
     .into()
 }
 
-pub(super) fn display_windows(events: &Events, _source: Option<&Snapshot>) -> BTreeMap<u64, TimeWindow> {
+#[must_use]
+pub fn display_windows(events: &Events, _source: Option<&Snapshot>) -> BTreeMap<u64, TimeWindow> {
     let mut bounds = BTreeMap::<u64, TimeWindow>::new();
     let mut observe = |runtime: u64, start: u64, end: u64| {
         if end == 0 {
@@ -860,7 +874,8 @@ pub(super) fn display_windows(events: &Events, _source: Option<&Snapshot>) -> BT
     bounds
 }
 
-pub(super) fn runtime_task_id(kind: EventKind, subject_id: u64, related_id: u64) -> Option<u64> {
+#[must_use]
+pub fn runtime_task_id(kind: EventKind, subject_id: u64, related_id: u64) -> Option<u64> {
     match kind {
         EventKind::TaskSpawned
         | EventKind::TaskEnqueued

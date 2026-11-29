@@ -7,14 +7,14 @@ use ratatui::layout::{Constraint, Rect};
 use ratatui::style::{Color, Modifier, Style, Stylize};
 use ratatui::text::Line;
 use ratatui::widgets::{Cell, Paragraph, Row, Table, TableState};
+use seismograph_model::hotspot::{long_async_poll, long_blocking_execution, long_blocking_queue, long_scheduling_delay};
+use seismograph_model::runtime::{AsynchronousTaskGroupSummary, BlockingTaskGroupSummary, RuntimeSnapshot};
 
 use super::super::app::{
     RuntimeSectionFocus, RuntimeTaskTypeSort, RuntimeViewState, RuntimeWorkersFocus, selected_runtime_worker_id, sort_runtime_async_groups,
     sort_runtime_blocking_groups,
 };
-use super::super::data::{AsynchronousTaskGroupSummary, BlockingTaskGroupSummary, RuntimeMonitorSnapshot};
-use super::super::formatting::{format_count, format_runtime_duration};
-use super::super::hotspot_analysis::{long_async_poll, long_blocking_execution, long_blocking_queue, long_scheduling_delay};
+use super::super::formatting::{format_count, format_model_duration};
 use super::super::mouse::{ListTarget, MouseRows};
 use super::super::table_ui;
 use super::draw_empty_panel_with_message;
@@ -23,7 +23,7 @@ pub(super) fn draw(
     frame: &mut ratatui::Frame<'_>,
     mouse: &MouseRows,
     area: Rect,
-    runtime: Option<&RuntimeMonitorSnapshot>,
+    runtime: Option<&RuntimeSnapshot>,
     unavailable: Option<&str>,
     view: RuntimeViewState,
 ) {
@@ -56,8 +56,8 @@ fn task_type(spawned_at: Option<&str>, id: Option<u64>) -> String {
     )
 }
 
-fn duration(value: Option<u64>) -> String {
-    value.map_or_else(|| "-".into(), format_runtime_duration)
+fn model_duration(value: Option<std::time::Duration>) -> String {
+    value.map_or_else(|| "-".into(), format_model_duration)
 }
 
 fn draw_empty(frame: &mut ratatui::Frame<'_>, area: Rect, title: String, message: &'static str, focused: bool) {
@@ -85,13 +85,7 @@ fn outcome_totals(groups: impl Iterator<Item = (u64, u64, u64, u64, u64)>) -> (u
     clippy::too_many_lines,
     reason = "the responsive async task-type table keeps columns, sorting, selection, and totals aligned"
 )]
-fn draw_asynchronous(
-    frame: &mut ratatui::Frame<'_>,
-    mouse: &MouseRows,
-    area: Rect,
-    runtime: &RuntimeMonitorSnapshot,
-    view: RuntimeViewState,
-) {
+fn draw_asynchronous(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect, runtime: &RuntimeSnapshot, view: RuntimeViewState) {
     if area.is_empty() {
         return;
     }
@@ -221,26 +215,26 @@ fn asynchronous_row(group: &AsynchronousTaskGroupSummary, wide: bool) -> Row<'st
         cells.extend([
             format_count(group.outcomes.active),
             format_count(group.polls),
-            duration(group.ready_time.mean_nanos()),
-            duration(group.ready_time.max_nanos),
-            duration(group.poll_time.mean_nanos()),
-            duration(group.poll_time.max_nanos),
+            model_duration(group.ready_time.mean()),
+            model_duration(group.ready_time.maximum),
+            model_duration(group.poll_time.mean()),
+            model_duration(group.poll_time.maximum),
         ]);
     } else {
         cells.extend([
             format_count(group.outcomes.active),
             format_count(group.polls),
-            duration(group.poll_time.max_nanos),
+            model_duration(group.poll_time.maximum),
         ]);
     }
     let max_poll_index = if wide { 8 } else { 5 };
     let poll_hotspot = group
         .poll_time
-        .max_nanos
+        .maximum
         .is_some_and(|maximum| long_async_poll(maximum, group.poll_samples.len()));
     let scheduling_hotspot = group
         .ready_time
-        .max_nanos
+        .maximum
         .is_some_and(|maximum| long_scheduling_delay(maximum, group.ready_samples.len()));
     Row::new(cells.into_iter().enumerate().map(|(index, value)| {
         let line = Line::from(value);
@@ -257,7 +251,7 @@ fn asynchronous_row(group: &AsynchronousTaskGroupSummary, wide: bool) -> Row<'st
     clippy::too_many_lines,
     reason = "the responsive blocking task-type table keeps columns, sorting, selection, and totals aligned"
 )]
-fn draw_blocking(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect, runtime: &RuntimeMonitorSnapshot, view: RuntimeViewState) {
+fn draw_blocking(frame: &mut ratatui::Frame<'_>, mouse: &MouseRows, area: Rect, runtime: &RuntimeSnapshot, view: RuntimeViewState) {
     if area.is_empty() {
         return;
     }
@@ -390,24 +384,24 @@ fn blocking_row(group: &BlockingTaskGroupSummary, wide: bool) -> Row<'static> {
     if wide {
         cells.extend([
             format_count(group.outcomes.active),
-            duration(group.queue_time.mean_nanos()),
-            duration(group.queue_time.max_nanos),
-            duration(group.execution_time.mean_nanos()),
-            duration(group.execution_time.max_nanos),
+            model_duration(group.queue_time.mean()),
+            model_duration(group.queue_time.maximum),
+            model_duration(group.execution_time.mean()),
+            model_duration(group.execution_time.maximum),
         ]);
     } else {
         cells.extend([
             format_count(group.outcomes.active),
-            duration(group.queue_time.max_nanos),
-            duration(group.execution_time.max_nanos),
+            model_duration(group.queue_time.maximum),
+            model_duration(group.execution_time.maximum),
         ]);
     }
     let (max_queue_index, max_execution_index) = if wide { (6, 8) } else { (5, 6) };
     let queue_hotspot = group
         .queue_time
-        .max_nanos
+        .maximum
         .is_some_and(|maximum| long_blocking_queue(maximum, group.executions));
-    let execution_hotspot = group.execution_time.max_nanos.is_some_and(long_blocking_execution);
+    let execution_hotspot = group.execution_time.maximum.is_some_and(long_blocking_execution);
     Row::new(cells.into_iter().enumerate().map(|(index, value)| {
         let line = Line::from(value);
         let cell = Cell::from(if index == 0 { line } else { line.right_aligned() });
@@ -421,12 +415,13 @@ fn blocking_row(group: &BlockingTaskGroupSummary, wide: bool) -> Row<'static> {
 
 #[cfg(test)]
 mod tests {
+    use seismograph_model::runtime::{DurationSummary, RuntimeSummary, TaskOutcomeSummary};
+
     use super::*;
-    use crate::commands::monitor::runtime::{DurationSummary, RuntimeSummary, TaskOutcomeSummary};
 
     #[test]
     fn task_group_tables_show_category_specific_statistics() {
-        let runtime = RuntimeMonitorSnapshot {
+        let runtime = RuntimeSnapshot {
             runtimes: vec![RuntimeSummary {
                 runtime_id: 1,
                 name: "test".into(),
@@ -448,16 +443,16 @@ mod tests {
                 polls: 9,
                 ready_time: DurationSummary {
                     samples: 3,
-                    total_nanos: 30_000_000,
-                    max_nanos: Some(10_000_000),
+                    total: std::time::Duration::from_millis(30),
+                    maximum: Some(std::time::Duration::from_millis(10)),
                 },
                 poll_time: DurationSummary {
                     samples: 3,
-                    total_nanos: 3_000_000,
-                    max_nanos: Some(1_000_000),
+                    total: std::time::Duration::from_millis(3),
+                    maximum: Some(std::time::Duration::from_millis(1)),
                 },
-                ready_samples: vec![10_000_000; 3],
-                poll_samples: vec![1_000_000; 3],
+                ready_samples: vec![std::time::Duration::from_millis(10); 3],
+                poll_samples: vec![std::time::Duration::from_millis(1); 3],
             }],
             blocking_groups: vec![BlockingTaskGroupSummary {
                 runtime_id: 1,
@@ -475,19 +470,19 @@ mod tests {
                 executions: 3,
                 queue_time: DurationSummary {
                     samples: 3,
-                    total_nanos: 150_000_000,
-                    max_nanos: Some(50_000_000),
+                    total: std::time::Duration::from_millis(150),
+                    maximum: Some(std::time::Duration::from_millis(50)),
                 },
                 execution_time: DurationSummary {
                     samples: 3,
-                    total_nanos: 750_000_000,
-                    max_nanos: Some(300_000_000),
+                    total: std::time::Duration::from_millis(750),
+                    maximum: Some(std::time::Duration::from_millis(300)),
                 },
-                queue_samples: vec![50_000_000; 3],
-                execution_samples: vec![250_000_000; 3],
+                queue_samples: vec![std::time::Duration::from_millis(50); 3],
+                execution_samples: vec![std::time::Duration::from_millis(250); 3],
             }],
             unclassified_tasks: 1,
-            ..RuntimeMonitorSnapshot::default()
+            ..RuntimeSnapshot::default()
         };
         let mouse = MouseRows::default();
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(180, 18)).unwrap();

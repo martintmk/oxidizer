@@ -1,7 +1,9 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use super::data::{AllocationSnapshot, CapturedSnapshot, MemorySnapshot, RuntimeSnapshot, deallocated_allocations};
+use seismograph_model::allocations::{AllocationSnapshot, deallocated_allocations};
+
+use super::data::{CapturedSnapshot, MemorySnapshot, RuntimeSnapshot};
 use super::filter_index::FilterIndex;
 
 pub(super) fn heap_error(allocator: Option<&crate::allocator_view::Snapshot>) -> Option<String> {
@@ -64,7 +66,7 @@ pub(super) fn prepare_with_progress(
     // Application events do not depend on the presence of an allocator source.
     let view = allocator.get_or_insert_with(crate::allocator_view::Snapshot::event_only);
     let callers = seismograph_rallocator::events::callers(&decoded.events);
-    let identities = crate::allocation_identities::from_callers(&callers);
+    let identities = seismograph_model::allocation_identities::from_callers(&callers);
     view.callers = Some(callers);
 
     progress(Phase::AllocationIndex);
@@ -86,7 +88,7 @@ pub(super) fn prepare_with_progress(
     progress(Phase::Allocations);
     let allocations = allocator
         .as_ref()
-        .map(|snapshot| AllocationSnapshot::from_snapshot_with_deallocated(snapshot, &deallocated));
+        .map(|snapshot| AllocationSnapshot::from_source_with_deallocated(snapshot, &deallocated));
     let runtime = RuntimeSnapshot::from_events_with_progress(&decoded, &addresses, runtime_source.as_ref(), identities.as_ref(), progress);
     progress(Phase::IndexStacks);
     let native = allocator.as_ref().and_then(|snapshot| snapshot.native.clone());
@@ -97,24 +99,18 @@ pub(super) fn prepare_with_progress(
         runtime_source,
         addresses,
         deallocated,
-        runtime.task_events.clone(),
+        runtime.model.task_events().clone(),
         identities,
     ));
     let filter_summary = filter_index.unfiltered_summary();
     progress(Phase::Ready);
     Ok(Box::new(CapturedSnapshot {
+        model: runtime.model.with_allocations(allocations),
         native,
         mimalloc,
         memory,
-        allocations,
         heap_error,
-        primitives: runtime.primitives,
-        runtime: runtime.runtime,
-        io: runtime.io,
-        cache: runtime.cache,
         hotspots: std::sync::OnceLock::new(),
-        threads: runtime.threads,
-        task_events: runtime.task_events,
         captured_at: None,
         captured_instant: None,
         filter_index: Some(filter_index),
@@ -199,8 +195,8 @@ mod tests {
     #[test]
     fn filtering_a_resize_preserves_the_original_thread_lifetime_relationship() {
         use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind, Reallocation};
+        use seismograph_model::operation::ThreadOperationKind;
 
-        use super::super::data::ThreadOperationKind;
         use super::super::filter::{FilterSpec, RuntimeStackMode};
 
         let allocation = Allocation {
@@ -272,7 +268,8 @@ mod tests {
         let original = prepare(decoded).unwrap();
         let participants = |snapshot: &super::super::data::CapturedSnapshot| {
             snapshot
-                .threads
+                .model
+                .thread_summary()
                 .threads
                 .iter()
                 .find(|thread| thread.thread_id == 1)
@@ -294,7 +291,7 @@ mod tests {
             .render(&FilterSpec::parse("crate:app", "", false, RuntimeStackMode::Event).unwrap());
 
         assert_eq!(participants(&filtered), [3]);
-        let allocations = filtered.allocations.as_ref().unwrap();
+        let allocations = filtered.model.allocations().unwrap();
         assert_eq!(allocations.records.len(), 2);
         assert_eq!(
             (allocations.hotspots[0].allocations, allocations.hotspots[0].live_allocations),
@@ -387,7 +384,7 @@ mod tests {
         })
         .unwrap();
         assert!(snapshot.memory.is_none());
-        assert!(snapshot.allocations.is_some());
+        assert!(snapshot.model.allocations().is_some());
         assert!(snapshot.heap_error.is_none());
         assert_eq!(snapshot.native.as_deref(), Some(&allocator));
         let filtered = snapshot
@@ -396,7 +393,7 @@ mod tests {
             .unwrap()
             .render(&super::super::filter::FilterSpec::default());
         assert!(filtered.memory.is_none());
-        assert!(filtered.allocations.is_some());
+        assert!(filtered.model.allocations().is_some());
         assert_eq!(filtered.heap_error, snapshot.heap_error);
         assert_eq!(filtered.native, snapshot.native);
     }
@@ -466,7 +463,7 @@ mod tests {
     #[test]
     fn allocation_records_keep_actors_stacks_orphans_and_repeated_addresses_without_a_native_source() {
         let capture = prepare(allocation_capture()).unwrap();
-        let allocations = capture.allocations.as_ref().unwrap();
+        let allocations = capture.model.allocations().unwrap();
         assert_eq!(allocations.records.len(), 6);
         assert!(allocations.records[0].label().contains("owner #1"));
         assert!(allocations.records[1].label().contains("remote #2"));
@@ -478,7 +475,7 @@ mod tests {
         assert!(allocations.records[4].label().contains("orphan free"));
         assert!(allocations.records[5].label().contains("view #6"));
         assert_eq!(
-            allocations.records[0].stack(super::super::data::AllocationStackFilter::All),
+            allocations.records[0].stack(seismograph_model::stack::AllocationStackFilter::All),
             ["application::runtime"]
         );
         assert!(capture.native.is_none());
@@ -486,7 +483,8 @@ mod tests {
 
     #[test]
     fn common_symbols_render_and_filter_allocations_without_a_source() {
-        use super::super::data::AllocationStackFilter;
+        use seismograph_model::stack::AllocationStackFilter;
+
         use super::super::filter::{FilterSpec, RuntimeStackMode};
 
         let mut decoded = allocation_capture();
@@ -516,10 +514,10 @@ mod tests {
             .render(&FilterSpec::parse("function:application::allocate", "", false, RuntimeStackMode::Event).unwrap());
 
         assert_eq!(
-            capture.allocations.as_ref().unwrap().records[0].stack(AllocationStackFilter::All),
+            capture.model.allocations().unwrap().records[0].stack(AllocationStackFilter::All),
             ["application::allocate (allocate.rs:9)"]
         );
-        let filtered = filtered.allocations.as_ref().unwrap();
+        let filtered = filtered.model.allocations().unwrap();
         assert_eq!(filtered.records.len(), 3);
         assert!(
             filtered
@@ -532,7 +530,7 @@ mod tests {
 
     #[test]
     fn unresolved_common_symbols_preserve_distinct_frame_addresses() {
-        use super::super::data::AllocationStackFilter;
+        use seismograph_model::stack::AllocationStackFilter;
 
         let mut decoded = allocation_capture();
         decoded.sources.clear();
@@ -546,7 +544,7 @@ mod tests {
         decoded.symbols = vec![unresolved(16), unresolved(32)];
 
         let capture = prepare(decoded).unwrap();
-        let records = &capture.allocations.as_ref().unwrap().records;
+        let records = &capture.model.allocations().unwrap().records;
 
         assert_eq!(
             (
@@ -569,14 +567,14 @@ mod tests {
         let capture = prepare(decoded).unwrap();
         let index = capture.filter_index.as_ref().unwrap();
         let allocations = index.render(&FilterSpec::parse("crate:application", "", false, RuntimeStackMode::Event).unwrap());
-        let records = &allocations.allocations.as_ref().unwrap().records;
+        let records = &allocations.model.allocations().unwrap().records;
         assert_eq!(records.len(), 3);
         assert!(records[0].label().contains("view #1") && records[0].label().contains("matched"));
         assert!(records[1].label().contains("view #3") && records[1].label().contains("matched"));
         assert!(records[2].label().contains("view #6") && records[2].label().contains("unmatched"));
         assert_eq!(allocations.native.as_deref(), Some(&native));
         let frees = index.render(&FilterSpec::parse("", "crate:application", true, RuntimeStackMode::Event).unwrap());
-        let records = &frees.allocations.as_ref().unwrap().records;
+        let records = &frees.model.allocations().unwrap().records;
         assert_eq!(records.len(), 3);
         assert!(!records[0].label().contains("orphan"));
         assert!(!records[1].label().contains("orphan"));

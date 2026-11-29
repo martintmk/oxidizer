@@ -159,7 +159,7 @@ mod tests {
         assert_eq!(
             (
                 snapshot.memory.is_some(),
-                snapshot.allocations.is_some(),
+                snapshot.model.allocations().is_some(),
                 snapshot.heap_error,
                 snapshot.captured_at,
                 snapshot.captured_instant,
@@ -251,7 +251,7 @@ mod tests {
             (
                 phases,
                 snapshot.memory.is_none(),
-                snapshot.allocations.is_none(),
+                snapshot.model.allocations().is_none(),
                 snapshot.heap_error.is_some(),
                 snapshot.captured_at,
                 snapshot.captured_instant,
@@ -314,10 +314,16 @@ mod tests {
             "Loaded {} in {:.1}s: {} threads, {} total events, {} retained events, {} allocation hotspots",
             path.display(),
             started.elapsed().as_secs_f64(),
-            snapshot.threads.threads.len(),
-            snapshot.primitives.total_events,
-            snapshot.threads.threads.iter().map(|thread| thread.retained_events).sum::<u64>(),
-            snapshot.allocations.as_ref().map_or(0, |allocations| allocations.hotspots.len()),
+            snapshot.model.thread_summary().threads.len(),
+            snapshot.model.primitives().total_events,
+            snapshot
+                .model
+                .thread_summary()
+                .threads
+                .iter()
+                .map(|thread| thread.retained_events)
+                .sum::<u64>(),
+            snapshot.model.allocations().map_or(0, |allocations| allocations.hotspots.len()),
         );
         let index = snapshot.filter_index.as_ref().unwrap();
         let filter =
@@ -338,13 +344,13 @@ mod tests {
         assert_eq!(
             (
                 restored.filter_summary,
-                restored.primitives.total_events,
-                restored.primitives.lost_events
+                restored.model.primitives().total_events,
+                restored.model.primitives().lost_events
             ),
             (
                 snapshot.filter_summary,
-                snapshot.primitives.total_events,
-                snapshot.primitives.lost_events
+                snapshot.model.primitives().total_events,
+                snapshot.model.primitives().lost_events
             ),
         );
         drop(restored);

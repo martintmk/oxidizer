@@ -110,3 +110,13 @@ impl Snapshot {
         snapshot
     }
 }
+
+impl seismograph_model::allocations::AllocationSource for Snapshot {
+    fn callers(&self) -> Option<&seismograph_rallocator::callers::Callers> {
+        self.callers.as_ref()
+    }
+
+    fn addresses(&self) -> &[seismograph_rallocator::callers::AddressLookup] {
+        &self.addresses
+    }
+}

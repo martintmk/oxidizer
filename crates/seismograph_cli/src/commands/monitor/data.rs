@@ -2,29 +2,23 @@
 // Licensed under the MIT License.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, LazyLock, OnceLock};
+use std::sync::{Arc, OnceLock};
 use std::time::{Instant, SystemTime};
 
-use seismograph::recorder::event::{Event, EventKind};
-
-pub(super) use super::runtime::{
-    AsynchronousTaskGroupSummary, BlockingTaskGroupSummary, RuntimeMonitorSnapshot, RuntimeTaskSummary, RuntimeWorkerSummary,
-    runtime_task_id,
-};
+#[cfg(test)]
+use seismograph_model::operation::ThreadOperationKind;
+#[cfg(test)]
+use seismograph_model::runtime::RuntimeSnapshot as RuntimeMonitorSnapshot;
+#[cfg(test)]
+use seismograph_model::runtime::{BlockingTaskGroupSummary, runtime_task_id};
 
 pub(super) struct CapturedSnapshot {
+    pub(super) model: seismograph_model::Snapshot,
     pub(super) native: Option<Arc<seismograph_rallocator::native::Snapshot>>,
     pub(super) mimalloc: Option<Arc<seismograph_rallocator::snapshot::Snapshot>>,
     pub(super) memory: Option<MemorySnapshot>,
-    pub(super) allocations: Option<AllocationSnapshot>,
     pub(super) heap_error: Option<String>,
-    pub(super) primitives: PrimitiveSnapshot,
-    pub(super) runtime: RuntimeMonitorSnapshot,
-    pub(super) io: IoMonitorSnapshot,
-    pub(super) cache: CacheMonitorSnapshot,
-    pub(super) hotspots: OnceLock<super::hotspot_analysis::Report>,
-    pub(super) threads: ThreadSnapshot,
-    pub(super) task_events: super::task_events::TaskEventsSnapshot,
+    pub(super) hotspots: OnceLock<seismograph_model::hotspot::Report>,
     pub(super) captured_at: Option<SystemTime>,
     pub(super) captured_instant: Option<Instant>,
     pub(super) filter_index: Option<Arc<super::filter_index::FilterIndex>>,
@@ -32,20 +26,14 @@ pub(super) struct CapturedSnapshot {
 }
 
 impl CapturedSnapshot {
-    pub(super) fn hotspots(&self) -> &super::hotspot_analysis::Report {
-        self.hotspots.get_or_init(|| {
-            super::hotspot_analysis::analyze(self.allocations.as_ref(), &self.primitives, &self.runtime, &self.io, &self.cache)
-        })
+    pub(super) fn hotspots(&self) -> &seismograph_model::hotspot::Report {
+        self.hotspots
+            .get_or_init(|| seismograph_model::hotspot::Analyzer::default().analyze(&self.model))
     }
 }
 
 pub(super) struct RuntimeSnapshot {
-    pub(super) primitives: PrimitiveSnapshot,
-    pub(super) runtime: RuntimeMonitorSnapshot,
-    pub(super) io: IoMonitorSnapshot,
-    pub(super) cache: CacheMonitorSnapshot,
-    pub(super) threads: ThreadSnapshot,
-    pub(super) task_events: super::task_events::TaskEventsSnapshot,
+    pub(super) model: seismograph_model::Snapshot,
 }
 
 impl RuntimeSnapshot {
@@ -55,7 +43,7 @@ impl RuntimeSnapshot {
         addresses: &[seismograph_rallocator::callers::AddressLookup],
         runtime_source: Option<&seismograph_runtime::snapshot::Snapshot>,
     ) -> Self {
-        let identities = crate::allocation_identities::for_capture(&decoded.events);
+        let identities = seismograph_model::allocation_identities::for_capture(&decoded.events);
         Self::from_events_with_progress(decoded, addresses, runtime_source, identities.as_ref(), &mut |_| {})
     }
 
@@ -63,11 +51,15 @@ impl RuntimeSnapshot {
         decoded: &seismograph::snapshot::DecodedSnapshot,
         addresses: &[seismograph_rallocator::callers::AddressLookup],
         runtime_source: Option<&seismograph_runtime::snapshot::Snapshot>,
-        identities: Option<&crate::allocation_identities::Identities>,
+        identities: Option<&seismograph_model::allocation_identities::Identities>,
         progress: &mut impl FnMut(super::snapshot::Phase),
     ) -> Self {
-        let task_events =
-            super::task_events::TaskEventsSnapshot::from_events_with_identities(&decoded.events, addresses, runtime_source, identities);
+        let task_events = seismograph_model::task_events::TaskEventsSnapshot::from_events_with_identities(
+            &decoded.events,
+            addresses,
+            runtime_source,
+            identities,
+        );
         Self::from_events_with_attribution(decoded, addresses, runtime_source, task_events, identities, progress)
     }
 
@@ -75,925 +67,35 @@ impl RuntimeSnapshot {
         decoded: &seismograph::snapshot::DecodedSnapshot,
         addresses: &[seismograph_rallocator::callers::AddressLookup],
         runtime_source: Option<&seismograph_runtime::snapshot::Snapshot>,
-        task_events: super::task_events::TaskEventsSnapshot,
-        identities: Option<&crate::allocation_identities::Identities>,
+        task_events: seismograph_model::task_events::TaskEventsSnapshot,
+        identities: Option<&seismograph_model::allocation_identities::Identities>,
         progress: &mut impl FnMut(super::snapshot::Phase),
     ) -> Self {
         use super::snapshot::Phase;
+        let model =
+            seismograph_model::Snapshot::from_events_with_task_events(&decoded.events, runtime_source, addresses, task_events, identities);
         progress(Phase::Primitives);
-        let primitives = PrimitiveSnapshot::from_events(
-            decoded.events.total_events,
-            decoded.events.lost_events,
-            &decoded.events.events,
-            addresses,
-        );
         progress(Phase::Runtime);
-        let mut runtime = RuntimeMonitorSnapshot::from_events(&decoded.events, runtime_source, addresses);
-        for task in runtime.workers.iter_mut().flat_map(|worker| &mut worker.tasks) {
-            task.operations = task_events
-                .tasks
-                .get(&(task.runtime_id, task.task_id))
-                .map_or(0, |events| events.inferred_events);
-        }
         progress(Phase::Io);
-        let io = IoMonitorSnapshot::from_events(&decoded.events);
         progress(Phase::Cache);
-        let cache = CacheMonitorSnapshot::from_events(&decoded.events);
         progress(Phase::Threads);
-        let threads = ThreadSnapshot::from_events_with_identities(&decoded.events, addresses, identities);
-        Self {
-            primitives,
-            runtime,
-            io,
-            cache,
-            threads,
-            task_events,
-        }
+        Self { model }
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct IoMonitorSnapshot {
-    pub(super) total_events: u64,
-    pub(super) retained_events: u64,
-    pub(super) lost_events: u64,
-    pub(super) resources: Vec<IoResourceSummary>,
-}
-
-impl IoMonitorSnapshot {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "I/O start and finish events are paired in one ordered pass so partial retained operations remain explicit"
-    )]
-    fn from_events(events: &seismograph::recorder::event::Events) -> Self {
-        use seismograph::recorder::io::IoOutcome;
-
-        #[derive(Default)]
-        struct ResourceBuilder {
-            kind: Option<seismograph::recorder::io::IoResourceKind>,
-            events: u64,
-            reads: u64,
-            writes: u64,
-            completed: u64,
-            errors: u64,
-            canceled: u64,
-            requested_bytes: u64,
-            completed_bytes: u64,
-        }
-
-        #[derive(Default)]
-        struct OperationBuilder {
-            resource_id: u64,
-            resource_kind: Option<seismograph::recorder::io::IoResourceKind>,
-            kind: Option<IoOperationKind>,
-            thread_id: u64,
-            buffer_id: Option<u64>,
-            requested_bytes: u64,
-            completed_bytes: u64,
-            buffer_len: u64,
-            buffer_span_count: u32,
-            outcome: Option<IoOutcome>,
-            started_at: Option<u64>,
-            finished_at: Option<u64>,
-        }
-
-        let mut resources = BTreeMap::<u64, ResourceBuilder>::new();
-        let mut operations = BTreeMap::<u64, OperationBuilder>::new();
-        let mut retained_events = 0_u64;
-        for event in &events.events {
-            let Some(io) = event.io() else {
-                continue;
-            };
-            retained_events = retained_events.saturating_add(1);
-            let resource_id = io.resource_id.get();
-            let resource = resources.entry(resource_id).or_default();
-            resource.kind = Some(io.resource_kind);
-            resource.events = resource.events.saturating_add(1);
-
-            let operation = operations.entry(io.operation_id.get()).or_default();
-            operation.resource_id = resource_id;
-            operation.resource_kind = Some(io.resource_kind);
-            operation.thread_id = event.thread_id.get();
-            operation.buffer_id = io.buffer_id.map(seismograph::recorder::io::BufferId::get);
-            operation.requested_bytes = io.requested_bytes;
-            operation.completed_bytes = io.completed_bytes;
-            operation.buffer_len = io.buffer_len;
-            operation.buffer_span_count = io.buffer_span_count;
-            operation.outcome = Some(io.outcome);
-
-            match event.kind {
-                EventKind::IoReadStarted => {
-                    resource.reads = resource.reads.saturating_add(1);
-                    resource.requested_bytes = resource.requested_bytes.saturating_add(io.requested_bytes);
-                    operation.kind = Some(IoOperationKind::Read);
-                    operation.started_at = Some(event.timestamp.ticks());
-                }
-                EventKind::IoWriteStarted => {
-                    resource.writes = resource.writes.saturating_add(1);
-                    resource.requested_bytes = resource.requested_bytes.saturating_add(io.requested_bytes);
-                    operation.kind = Some(IoOperationKind::Write);
-                    operation.started_at = Some(event.timestamp.ticks());
-                }
-                EventKind::IoReadFinished | EventKind::IoWriteFinished => {
-                    operation.kind = Some(if event.kind == EventKind::IoReadFinished {
-                        IoOperationKind::Read
-                    } else {
-                        IoOperationKind::Write
-                    });
-                    operation.finished_at = Some(event.timestamp.ticks());
-                    resource.completed = resource.completed.saturating_add(1);
-                    resource.completed_bytes = resource.completed_bytes.saturating_add(io.completed_bytes);
-                    resource.errors = resource.errors.saturating_add(u64::from(io.outcome == IoOutcome::Error));
-                    resource.canceled = resource.canceled.saturating_add(u64::from(io.outcome == IoOutcome::Canceled));
-                }
-                _ => {}
-            }
-        }
-
-        let mut operations_by_resource = BTreeMap::<u64, Vec<IoOperationSummary>>::new();
-        for (operation_id, operation) in operations {
-            let Some(kind) = operation.kind else {
-                continue;
-            };
-            let resource_kind = operation
-                .resource_kind
-                .expect("resource kind is stored whenever an I/O operation builder is created");
-            let outcome = operation
-                .outcome
-                .expect("outcome is stored whenever an I/O operation builder is created");
-            operations_by_resource
-                .entry(operation.resource_id)
-                .or_default()
-                .push(IoOperationSummary {
-                    operation_id,
-                    kind,
-                    thread_id: operation.thread_id,
-                    buffer_id: operation.buffer_id,
-                    requested_bytes: operation.requested_bytes,
-                    completed_bytes: operation.completed_bytes,
-                    buffer_len: operation.buffer_len,
-                    buffer_span_count: operation.buffer_span_count,
-                    resource_kind,
-                    outcome,
-                    duration_nanos: operation
-                        .started_at
-                        .zip(operation.finished_at)
-                        .map(|(started, finished)| finished.saturating_sub(started)),
-                    timestamp: operation.finished_at.or(operation.started_at).unwrap_or_default(),
-                });
-        }
-        for operations in operations_by_resource.values_mut() {
-            operations.sort_unstable_by_key(|operation| std::cmp::Reverse((operation.timestamp, operation.operation_id)));
-        }
-
-        let mut resources = resources
-            .into_iter()
-            .filter_map(|(resource_id, resource)| {
-                Some(IoResourceSummary {
-                    resource_id,
-                    kind: resource.kind?,
-                    events: resource.events,
-                    reads: resource.reads,
-                    writes: resource.writes,
-                    completed: resource.completed,
-                    errors: resource.errors,
-                    canceled: resource.canceled,
-                    requested_bytes: resource.requested_bytes,
-                    completed_bytes: resource.completed_bytes,
-                    operations: operations_by_resource.remove(&resource_id).unwrap_or_default(),
-                })
-            })
-            .collect::<Vec<_>>();
-        resources.sort_unstable_by_key(|resource| std::cmp::Reverse((resource.completed_bytes, resource.events, resource.resource_id)));
-
-        Self {
-            total_events: events.total_events,
-            retained_events,
-            lost_events: events.lost_events,
-            resources,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct IoResourceSummary {
-    pub(super) resource_id: u64,
-    pub(super) kind: seismograph::recorder::io::IoResourceKind,
-    pub(super) events: u64,
-    pub(super) reads: u64,
-    pub(super) writes: u64,
-    pub(super) completed: u64,
-    pub(super) errors: u64,
-    pub(super) canceled: u64,
-    pub(super) requested_bytes: u64,
-    pub(super) completed_bytes: u64,
-    pub(super) operations: Vec<IoOperationSummary>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct IoOperationSummary {
-    pub(super) operation_id: u64,
-    pub(super) kind: IoOperationKind,
-    pub(super) thread_id: u64,
-    pub(super) buffer_id: Option<u64>,
-    pub(super) requested_bytes: u64,
-    pub(super) completed_bytes: u64,
-    pub(super) buffer_len: u64,
-    pub(super) buffer_span_count: u32,
-    pub(super) resource_kind: seismograph::recorder::io::IoResourceKind,
-    pub(super) outcome: seismograph::recorder::io::IoOutcome,
-    pub(super) duration_nanos: Option<u64>,
-    timestamp: u64,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum IoOperationKind {
-    Read,
-    Write,
-}
-
-impl IoOperationKind {
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::Read => "Read",
-            Self::Write => "Write",
-        }
-    }
-}
-
-const CACHE_EVENT_KINDS: [seismograph::recorder::event::EventKind; 22] = {
-    [
-        EventKind::CacheHit,
-        EventKind::CacheMiss,
-        EventKind::CacheExpired,
-        EventKind::CacheGetError,
-        EventKind::CacheInserted,
-        EventKind::CacheInsertRejected,
-        EventKind::CacheInsertError,
-        EventKind::CacheInvalidated,
-        EventKind::CacheInvalidateError,
-        EventKind::CacheCleared,
-        EventKind::CacheClearError,
-        EventKind::CacheRefreshHit,
-        EventKind::CacheRefreshMiss,
-        EventKind::CacheRefreshError,
-        EventKind::CacheEvicted,
-        EventKind::CacheComputeSucceeded,
-        EventKind::CacheComputeFailed,
-        EventKind::CacheComputeReturnedNone,
-        EventKind::CachePromotionAccepted,
-        EventKind::CachePromotionRejected,
-        EventKind::CachePromotionFailed,
-        EventKind::CacheRefreshSuppressed,
-    ]
-};
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub(super) struct CacheMonitorSnapshot {
-    pub(super) total_events: u64,
-    pub(super) retained_events: u64,
-    pub(super) lost_events: u64,
-    pub(super) tiers: Vec<CacheTierSummary>,
-}
-
-impl CacheMonitorSnapshot {
-    fn from_events(events: &seismograph::recorder::event::Events) -> Self {
-        #[derive(Default)]
-        struct TierBuilder {
-            counts: [u64; CACHE_EVENT_KINDS.len()],
-        }
-
-        let mut tiers = BTreeMap::<(u64, bool), TierBuilder>::new();
-        let mut retained_events = 0_u64;
-        for event in &events.events {
-            let Some(index) = CACHE_EVENT_KINDS.iter().position(|kind| *kind == event.kind) else {
-                continue;
-            };
-            let Some(tier_id) = event.object_id().map(seismograph::recorder::event::ObjectId::get) else {
-                continue;
-            };
-            let fallback = event.measurement().is_some_and(|value| value != 0);
-            let tier = tiers.entry((tier_id, fallback)).or_default();
-            tier.counts[index] = tier.counts[index].saturating_add(1);
-            retained_events = retained_events.saturating_add(1);
-        }
-
-        let mut tiers = tiers
-            .into_iter()
-            .map(|((tier_id, fallback), tier)| {
-                let count = |kind| {
-                    CACHE_EVENT_KINDS
-                        .iter()
-                        .position(|candidate| *candidate == kind)
-                        .map_or(0, |index| tier.counts[index])
-                };
-                let operations = CACHE_EVENT_KINDS
-                    .into_iter()
-                    .zip(tier.counts)
-                    .filter_map(|(kind, events)| (events != 0).then_some(CacheOperationSummary { kind, events }))
-                    .collect::<Vec<_>>();
-                CacheTierSummary {
-                    tier_id,
-                    fallback,
-                    events: operations.iter().map(|operation| operation.events).sum(),
-                    hits: count(EventKind::CacheHit).saturating_add(count(EventKind::CacheRefreshHit)),
-                    misses: count(EventKind::CacheMiss)
-                        .saturating_add(count(EventKind::CacheExpired))
-                        .saturating_add(count(EventKind::CacheRefreshMiss))
-                        .saturating_add(count(EventKind::CacheComputeReturnedNone)),
-                    errors: count(EventKind::CacheGetError)
-                        .saturating_add(count(EventKind::CacheInsertError))
-                        .saturating_add(count(EventKind::CacheInvalidateError))
-                        .saturating_add(count(EventKind::CacheClearError))
-                        .saturating_add(count(EventKind::CacheRefreshError))
-                        .saturating_add(count(EventKind::CacheComputeFailed))
-                        .saturating_add(count(EventKind::CachePromotionFailed)),
-                    operations,
-                }
-            })
-            .collect::<Vec<_>>();
-        tiers.sort_unstable_by_key(|tier| std::cmp::Reverse((tier.events, tier.tier_id, tier.fallback)));
-
-        Self {
-            total_events: events.total_events,
-            retained_events,
-            lost_events: events.lost_events,
-            tiers,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct CacheTierSummary {
-    pub(super) tier_id: u64,
-    pub(super) fallback: bool,
-    pub(super) events: u64,
-    pub(super) hits: u64,
-    pub(super) misses: u64,
-    pub(super) errors: u64,
-    pub(super) operations: Vec<CacheOperationSummary>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct CacheOperationSummary {
-    pub(super) kind: seismograph::recorder::event::EventKind,
-    pub(super) events: u64,
-}
-
-pub(super) const fn cache_event_label(kind: seismograph::recorder::event::EventKind) -> &'static str {
-    match kind {
-        EventKind::CacheHit => "Hit",
-        EventKind::CacheMiss => "Miss",
-        EventKind::CacheExpired => "Expired",
-        EventKind::CacheGetError => "Get error",
-        EventKind::CacheInserted => "Inserted",
-        EventKind::CacheInsertRejected => "Insert rejected",
-        EventKind::CacheInsertError => "Insert error",
-        EventKind::CacheInvalidated => "Invalidated",
-        EventKind::CacheInvalidateError => "Invalidate error",
-        EventKind::CacheCleared => "Cleared",
-        EventKind::CacheClearError => "Clear error",
-        EventKind::CacheRefreshHit => "Refresh hit",
-        EventKind::CacheRefreshMiss => "Refresh miss",
-        EventKind::CacheRefreshError => "Refresh error",
-        EventKind::CacheEvicted => "Evicted",
-        EventKind::CacheComputeSucceeded => "Compute succeeded",
-        EventKind::CacheComputeFailed => "Compute failed",
-        EventKind::CacheComputeReturnedNone => "Compute returned none",
-        EventKind::CachePromotionAccepted => "Promotion accepted",
-        EventKind::CachePromotionRejected => "Promotion rejected",
-        EventKind::CachePromotionFailed => "Promotion failed",
-        EventKind::CacheRefreshSuppressed => "Refresh suppressed",
-        _ => "Unknown",
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct AllocationSnapshot {
-    pub(super) records: Vec<AllocationRecord>,
-    pub(super) thread_count: u64,
-    pub(super) total_events: u64,
-    pub(super) retained_events: u64,
-    pub(super) lost_events: u64,
-    pub(super) hotspots: Vec<AllocationHotspot>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct AllocationRecord {
-    operation: &'static str,
-    correlation: &'static str,
-    actor_id: u64,
-    actor_name: Arc<str>,
-    sequence: u64,
-    lifetime_id: u64,
-    origin_log: u64,
-    address: u64,
-    size: u64,
-    alignment: u64,
-    heap_key: u64,
-    resize: Option<seismograph_rallocator::callers::Resize>,
-    application_stack: Arc<[String]>,
-    complete_stack: Arc<[String]>,
-}
-
-impl AllocationRecord {
-    pub(super) fn label(&self) -> String {
-        let storage = self.resize.map_or_else(
-            || format!("{} B @ 0x{:x}", self.size, self.address),
-            |resize| {
-                format!(
-                    "{} -> {} B @ 0x{:x} -> 0x{:x}",
-                    resize.old_size, self.size, resize.old_address, self.address
-                )
-            },
-        );
-        format!(
-            "{} · {} #{} · {} · view #{} · {}",
-            self.operation, self.actor_name, self.actor_id, storage, self.lifetime_id, self.correlation
-        )
-    }
-
-    pub(super) fn details(&self) -> Vec<String> {
-        let mut lines = vec![
-            format!(
-                "Operation: {} · actor recorder thread {} ({}) · sequence {}",
-                self.operation, self.actor_id, self.actor_name, self.sequence
-            ),
-            format!(
-                "View-local lifetime #{} · origin recorder log {} · {}",
-                self.lifetime_id, self.origin_log, self.correlation
-            ),
-            format!(
-                "Address 0x{:x} · requested {} B · alignment {} B · recorded heap key {}",
-                self.address, self.size, self.alignment, self.heap_key
-            ),
-            "Addresses and source correlation keys may repeat. Pairing uses timestamp, recorder thread, then sequence order, not global lifetime identity."
-                .into(),
-        ];
-        if let Some(resize) = self.resize {
-            lines.push(format!(
-                "Resize: 0x{:x} / {} B -> 0x{:x} / {} B · {}",
-                resize.old_address,
-                resize.old_size,
-                self.address,
-                self.size,
-                if resize.old_address == self.address { "in place" } else { "moved" },
-            ));
-        }
-        lines
-    }
-
-    pub(super) fn stack(&self, filter: AllocationStackFilter) -> &[String] {
-        match filter {
-            AllocationStackFilter::Application => &self.application_stack,
-            AllocationStackFilter::All => &self.complete_stack,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct AllocationHotspot {
-    pub(super) allocations: u64,
-    pub(super) allocated_bytes: u64,
-    pub(super) max_allocation_bytes: u64,
-    pub(super) live_allocations: u64,
-    pub(super) live_bytes: u64,
-    application_stack: Vec<String>,
-    complete_stack: Vec<String>,
-}
-
-impl AllocationHotspot {
-    pub(super) fn stack(&self, filter: AllocationStackFilter) -> &[String] {
-        match filter {
-            AllocationStackFilter::Application => &self.application_stack,
-            AllocationStackFilter::All => &self.complete_stack,
-        }
-    }
-
-    pub(super) fn location(&self, filter: AllocationStackFilter) -> &str {
-        self.stack(filter).first().map_or("Backtraces disabled", String::as_str)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum AllocationStackFilter {
-    Application,
-    All,
-}
-
-impl AllocationStackFilter {
-    pub(super) const fn toggle(self) -> Self {
-        match self {
-            Self::Application => Self::All,
-            Self::All => Self::Application,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct PrimitiveSnapshot {
-    pub(super) total_events: u64,
-    pub(super) lost_events: u64,
-    pub(super) groups: Vec<PrimitiveGroup>,
-}
-
-impl PrimitiveSnapshot {
-    fn from_events(
-        total_events: u64,
-        lost_events: u64,
-        events: &[seismograph::recorder::event::Event],
-        addresses: &[seismograph_rallocator::callers::AddressLookup],
-    ) -> Self {
-        let lookups = addresses.iter().map(|lookup| (lookup.address, lookup)).collect::<HashMap<_, _>>();
-        let mut events_by_kind = HashMap::<EventKind, Vec<&Event>>::new();
-        for kind in PrimitiveKind::ALL {
-            for operation in kind.operations() {
-                events_by_kind.entry(operation.event_kind()).or_default();
-            }
-        }
-        for event in events {
-            if let Some(selected) = events_by_kind.get_mut(&event.kind) {
-                selected.push(event);
-            }
-        }
-        let mut groups = PrimitiveKind::ALL
-            .into_iter()
-            .map(|kind| PrimitiveGroup::from_events(kind, &events_by_kind, &lookups))
-            .filter(|group| group.events != 0)
-            .collect::<Vec<_>>();
-        groups.sort_unstable_by_key(|group| {
-            (
-                std::cmp::Reverse(group.contentions),
-                std::cmp::Reverse(group.events),
-                group.kind.label(),
-            )
-        });
-        Self {
-            total_events,
-            lost_events,
-            groups,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct PrimitiveGroup {
-    pub(super) kind: PrimitiveKind,
-    pub(super) events: u64,
-    pub(super) objects: u64,
-    pub(super) contentions: u64,
-    pub(super) operations: Vec<PrimitiveOperation>,
-}
-
-impl PrimitiveGroup {
-    fn from_events(
-        kind: PrimitiveKind,
-        events_by_kind: &HashMap<EventKind, Vec<&Event>>,
-        lookups: &HashMap<u64, &seismograph_rallocator::callers::AddressLookup>,
-    ) -> Self {
-        let object_ids = kind
-            .operations()
-            .iter()
-            .filter(|operation| !operation.is_lock_poison())
-            .flat_map(|operation| &events_by_kind[&operation.event_kind()])
-            .filter_map(|event| event.object_id().map(seismograph::recorder::event::ObjectId::get))
-            .collect::<HashSet<_>>();
-        let operations = kind
-            .operations()
-            .iter()
-            .copied()
-            .map(|operation| PrimitiveOperation::from_events(operation, &events_by_kind[&operation.event_kind()], lookups, &object_ids))
-            .collect::<Vec<_>>();
-        Self {
-            kind,
-            events: operations.iter().map(|operation| operation.events).sum(),
-            objects: u64::try_from(object_ids.len()).unwrap_or(u64::MAX),
-            contentions: operations
-                .iter()
-                .filter(|operation| operation.kind.is_contention())
-                .map(|operation| operation.events)
-                .sum(),
-            operations,
-        }
-    }
-
-    pub(super) fn sorted_operations(&self, sort: PrimitiveSort, descending: bool) -> Vec<&PrimitiveOperation> {
-        let mut operations = self.operations.iter().filter(|operation| operation.events != 0).collect::<Vec<_>>();
-        operations.sort_unstable_by(|left, right| {
-            let contention = right.kind.is_contention().cmp(&left.kind.is_contention());
-            let ordering = match sort {
-                PrimitiveSort::Events => left.events.cmp(&right.events),
-                PrimitiveSort::Objects => left.objects.cmp(&right.objects),
-                PrimitiveSort::Threads => left.threads.cmp(&right.threads),
-                PrimitiveSort::Hotspots => left.hotspots.len().cmp(&right.hotspots.len()),
-            }
-            .then_with(|| left.events.cmp(&right.events));
-            contention.then(if descending { ordering.reverse() } else { ordering })
-        });
-        operations
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct PrimitiveOperation {
-    pub(super) kind: PrimitiveOperationKind,
-    pub(super) events: u64,
-    pub(super) objects: u64,
-    pub(super) threads: u64,
-    pub(super) hotspots: Vec<PrimitiveHotspot>,
-}
-
-impl PrimitiveOperation {
-    fn from_events(
-        kind: PrimitiveOperationKind,
-        events: &[&seismograph::recorder::event::Event],
-        lookups: &HashMap<u64, &seismograph_rallocator::callers::AddressLookup>,
-        object_ids: &HashSet<u64>,
-    ) -> Self {
-        let matching = events
-            .iter()
-            .copied()
-            .filter(|event| !kind.is_lock_poison() || event.object_id().is_some_and(|object_id| object_ids.contains(&object_id.get())))
-            .collect::<Vec<_>>();
-        let objects = matching
-            .iter()
-            .filter_map(|event| event.object_id().map(seismograph::recorder::event::ObjectId::get))
-            .collect::<std::collections::HashSet<_>>();
-        let threads = matching
-            .iter()
-            .map(|event| event.thread_id.get())
-            .collect::<std::collections::HashSet<_>>();
-        let mut totals = HashMap::<&[seismograph::recorder::event::Address], u64>::new();
-        for event in &matching {
-            *totals.entry(&event.call_stack).or_default() += 1;
-        }
-        let mut hotspots = totals
-            .into_iter()
-            .map(|(stack, count)| {
-                let stack = stack.iter().map(|address| address.get()).collect::<Vec<_>>();
-                PrimitiveHotspot {
-                    count,
-                    application_stack: primitive_stack(&stack, lookups, AllocationStackFilter::Application),
-                    complete_stack: primitive_stack(&stack, lookups, AllocationStackFilter::All),
-                }
-            })
-            .collect::<Vec<_>>();
-        hotspots.sort_unstable_by_key(|hotspot| std::cmp::Reverse(hotspot.count));
-        Self {
-            kind,
-            events: u64::try_from(matching.len()).unwrap_or(u64::MAX),
-            objects: u64::try_from(objects.len()).unwrap_or(u64::MAX),
-            threads: u64::try_from(threads.len()).unwrap_or(u64::MAX),
-            hotspots,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct PrimitiveHotspot {
-    pub(super) count: u64,
-    application_stack: Vec<String>,
-    complete_stack: Vec<String>,
-}
-
-impl PrimitiveHotspot {
-    pub(super) fn stack(&self, filter: AllocationStackFilter) -> &[String] {
-        match filter {
-            AllocationStackFilter::Application => &self.application_stack,
-            AllocationStackFilter::All => &self.complete_stack,
-        }
-    }
-
-    pub(super) fn location(&self, filter: AllocationStackFilter) -> &str {
-        self.stack(filter).first().map_or("Backtraces disabled", String::as_str)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum PrimitiveKind {
-    Arc,
-    Mutex,
-    RwLock,
-    Barrier,
-    Condvar,
-    Notify,
-    Once,
-    Channel,
-}
-
-impl PrimitiveKind {
-    const ALL: [Self; 8] = [
-        Self::Arc,
-        Self::Mutex,
-        Self::RwLock,
-        Self::Barrier,
-        Self::Condvar,
-        Self::Notify,
-        Self::Once,
-        Self::Channel,
-    ];
-
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::Arc => "Arc",
-            Self::Mutex => "Mutex",
-            Self::RwLock => "RwLock",
-            Self::Barrier => "Barrier",
-            Self::Condvar => "Condvar",
-            Self::Notify => "Notify",
-            Self::Once => "OnceLock / LazyLock",
-            Self::Channel => "Channel",
-        }
-    }
-
-    const fn operations(self) -> &'static [PrimitiveOperationKind] {
-        match self {
-            Self::Arc => &PrimitiveOperationKind::ARC,
-            Self::Mutex => &PrimitiveOperationKind::MUTEX,
-            Self::RwLock => &PrimitiveOperationKind::RW_LOCK,
-            Self::Barrier => &PrimitiveOperationKind::BARRIER,
-            Self::Condvar => &PrimitiveOperationKind::CONDVAR,
-            Self::Notify => &PrimitiveOperationKind::NOTIFY,
-            Self::Once => &PrimitiveOperationKind::ONCE,
-            Self::Channel => &PrimitiveOperationKind::CHANNEL,
-        }
-    }
-
-    #[cfg(test)]
-    fn identifies(self, kind: seismograph::recorder::event::EventKind) -> bool {
-        self.operations()
-            .iter()
-            .filter(|operation| !operation.is_lock_poison())
-            .any(|operation| operation.event_kind() == kind)
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum PrimitiveOperationKind {
-    ArcCreate,
-    ArcClone,
-    ArcDeref,
-    ArcDrop,
-    ArcRelocate,
-    MutexAccess,
-    MutexContention,
-    MutexRelease,
-    RwLockReadAccess,
-    RwLockReadContention,
-    RwLockReadRelease,
-    RwLockWriteAccess,
-    RwLockWriteContention,
-    RwLockWriteRelease,
-    BarrierAccess,
-    BarrierContention,
-    BarrierRelease,
-    CondvarAccess,
-    CondvarContention,
-    CondvarNotify,
-    NotifyAccess,
-    NotifyContention,
-    NotifySignal,
-    OnceAccess,
-    OnceContention,
-    OnceInitialize,
-    ChannelSend,
-    ChannelSendContention,
-    ChannelReceive,
-    ChannelReceiveContention,
-    ChannelClose,
-    ChannelHighWatermark,
-    LockPoisoned,
-    LockPoisonObserved,
-    LockPoisonCleared,
-}
-
-impl PrimitiveOperationKind {
-    const ARC: [Self; 5] = [Self::ArcCreate, Self::ArcClone, Self::ArcDeref, Self::ArcDrop, Self::ArcRelocate];
-    const MUTEX: [Self; 6] = [
-        Self::MutexAccess,
-        Self::MutexContention,
-        Self::MutexRelease,
-        Self::LockPoisoned,
-        Self::LockPoisonObserved,
-        Self::LockPoisonCleared,
-    ];
-    const RW_LOCK: [Self; 9] = [
-        Self::RwLockReadAccess,
-        Self::RwLockReadContention,
-        Self::RwLockReadRelease,
-        Self::RwLockWriteAccess,
-        Self::RwLockWriteContention,
-        Self::RwLockWriteRelease,
-        Self::LockPoisoned,
-        Self::LockPoisonObserved,
-        Self::LockPoisonCleared,
-    ];
-    const BARRIER: [Self; 3] = [Self::BarrierAccess, Self::BarrierContention, Self::BarrierRelease];
-    const CONDVAR: [Self; 3] = [Self::CondvarAccess, Self::CondvarContention, Self::CondvarNotify];
-    const NOTIFY: [Self; 3] = [Self::NotifyAccess, Self::NotifyContention, Self::NotifySignal];
-    const ONCE: [Self; 3] = [Self::OnceAccess, Self::OnceContention, Self::OnceInitialize];
-    const CHANNEL: [Self; 6] = [
-        Self::ChannelSend,
-        Self::ChannelSendContention,
-        Self::ChannelReceive,
-        Self::ChannelReceiveContention,
-        Self::ChannelClose,
-        Self::ChannelHighWatermark,
-    ];
-
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::ArcCreate => "Create",
-            Self::ArcClone => "Clone",
-            Self::ArcDeref => "Deref",
-            Self::ArcDrop => "Final drop",
-            Self::ArcRelocate => "Relocate",
-            Self::MutexAccess => "Acquisition",
-            Self::MutexContention | Self::OnceContention => "Contention",
-            Self::MutexRelease => "Release",
-            Self::RwLockReadAccess => "Read acquisition",
-            Self::RwLockReadContention => "Read contention",
-            Self::RwLockReadRelease => "Read release",
-            Self::RwLockWriteAccess => "Write acquisition",
-            Self::RwLockWriteContention => "Write contention",
-            Self::RwLockWriteRelease => "Write release",
-            Self::BarrierAccess | Self::CondvarAccess | Self::NotifyAccess => "Completed wait",
-            Self::BarrierContention | Self::CondvarContention => "Blocked wait",
-            Self::NotifyContention => "No immediate permit",
-            Self::BarrierRelease => "Generation release",
-            Self::CondvarNotify | Self::NotifySignal => "Notification",
-            Self::OnceAccess => "Access",
-            Self::OnceInitialize => "Initialization",
-            Self::ChannelSend => "Send",
-            Self::ChannelReceive => "Receive",
-            Self::ChannelSendContention => "Send contention",
-            Self::ChannelReceiveContention => "Receive wait (empty)",
-            Self::ChannelClose => "Close",
-            Self::ChannelHighWatermark => "High watermark",
-            Self::LockPoisoned => "Poisoned",
-            Self::LockPoisonObserved => "Poison observed",
-            Self::LockPoisonCleared => "Poison cleared",
-        }
-    }
-
-    const fn event_kind(self) -> seismograph::recorder::event::EventKind {
-        match self {
-            Self::ArcCreate => EventKind::ArcCreate,
-            Self::ArcClone => EventKind::ArcClone,
-            Self::ArcDeref => EventKind::ArcDeref,
-            Self::ArcDrop => EventKind::ArcDrop,
-            Self::ArcRelocate => EventKind::ArcRelocate,
-            Self::MutexAccess => EventKind::MutexAccess,
-            Self::MutexContention => EventKind::MutexContention,
-            Self::MutexRelease => EventKind::MutexRelease,
-            Self::RwLockReadAccess => EventKind::RwLockReadAccess,
-            Self::RwLockReadContention => EventKind::RwLockReadContention,
-            Self::RwLockReadRelease => EventKind::RwLockReadRelease,
-            Self::RwLockWriteAccess => EventKind::RwLockWriteAccess,
-            Self::RwLockWriteContention => EventKind::RwLockWriteContention,
-            Self::RwLockWriteRelease => EventKind::RwLockWriteRelease,
-            Self::BarrierAccess => EventKind::BarrierAccess,
-            Self::BarrierContention => EventKind::BarrierContention,
-            Self::BarrierRelease => EventKind::BarrierRelease,
-            Self::CondvarAccess => EventKind::CondvarAccess,
-            Self::CondvarContention => EventKind::CondvarContention,
-            Self::CondvarNotify => EventKind::CondvarNotify,
-            Self::NotifyAccess => EventKind::NotifyAccess,
-            Self::NotifyContention => EventKind::NotifyContention,
-            Self::NotifySignal => EventKind::NotifySignal,
-            Self::OnceAccess => EventKind::OnceAccess,
-            Self::OnceContention => EventKind::OnceContention,
-            Self::OnceInitialize => EventKind::OnceInitialize,
-            Self::ChannelSend => EventKind::ChannelSend,
-            Self::ChannelSendContention => EventKind::ChannelSendContention,
-            Self::ChannelReceive => EventKind::ChannelReceive,
-            Self::ChannelReceiveContention => EventKind::ChannelReceiveContention,
-            Self::ChannelClose => EventKind::ChannelClose,
-            Self::ChannelHighWatermark => EventKind::ChannelHighWatermark,
-            Self::LockPoisoned => EventKind::LockPoisoned,
-            Self::LockPoisonObserved => EventKind::LockPoisonObserved,
-            Self::LockPoisonCleared => EventKind::LockPoisonCleared,
-        }
-    }
-
-    const fn is_lock_poison(self) -> bool {
-        matches!(self, Self::LockPoisoned | Self::LockPoisonObserved | Self::LockPoisonCleared)
-    }
-
-    pub(super) const fn is_contention(self) -> bool {
-        matches!(
-            self,
-            Self::MutexContention
-                | Self::RwLockReadContention
-                | Self::RwLockWriteContention
-                | Self::BarrierContention
-                | Self::CondvarContention
-                | Self::NotifyContention
-                | Self::OnceContention
-                | Self::ChannelSendContention
-        )
-    }
-}
+#[cfg(test)]
+use seismograph_model::allocations::deallocated_allocations;
+use seismograph_model::allocations::{AllocationHotspot, AllocationSnapshot};
+#[cfg(test)]
+use seismograph_model::cache::{CACHE_EVENT_KINDS, CacheSnapshot, cache_event_label};
+#[cfg(test)]
+use seismograph_model::io::{IoOperationKind, IoSnapshot};
+use seismograph_model::primitives::{PrimitiveGroup, PrimitiveOperation};
+#[cfg(test)]
+use seismograph_model::primitives::{PrimitiveHotspot, PrimitiveKind, PrimitiveOperationKind, PrimitiveSnapshot};
+#[cfg(test)]
+use seismograph_model::stack::primitive_stack;
+use seismograph_model::stack::{AllocationStackFilter, hotspot_stack};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PrimitiveSort {
@@ -1023,859 +125,28 @@ impl PrimitiveSort {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ThreadSnapshot {
-    pub(super) threads: Vec<ThreadSummary>,
-    pub(super) hidden_internal_threads: usize,
-}
-
-impl ThreadSnapshot {
-    #[cfg(test)]
-    fn from_events(decoded: &seismograph::recorder::event::Events, addresses: &[seismograph_rallocator::callers::AddressLookup]) -> Self {
-        let identities = crate::allocation_identities::for_capture(decoded);
-        Self::from_events_with_identities(decoded, addresses, identities.as_ref())
-    }
-
-    fn from_events_with_identities(
-        decoded: &seismograph::recorder::event::Events,
-        addresses: &[seismograph_rallocator::callers::AddressLookup],
-        identities: Option<&crate::allocation_identities::Identities>,
-    ) -> Self {
-        static OPERATIONS: LazyLock<HashMap<EventKind, usize>> = LazyLock::new(|| {
-            ThreadOperationKind::ALL
-                .into_iter()
-                .enumerate()
-                .map(|(index, kind)| (kind.event_kind(), index))
-                .collect()
-        });
-        let operations_by_kind = &*OPERATIONS;
-        let hidden_internal_thread_ids = decoded
-            .threads
-            .iter()
-            .filter(|thread| thread.name.starts_with("seismograph-monitor"))
-            .map(|thread| thread.thread_id)
-            .collect::<HashSet<_>>();
-        let mut threads = decoded
-            .threads
-            .iter()
-            .filter(|thread| !hidden_internal_thread_ids.contains(&thread.thread_id))
-            .map(|thread| {
-                let mut summary = empty_thread_summary(thread.thread_id.get());
-                summary.name.clone_from(&thread.name);
-                summary.total_events = thread.total_events;
-                summary.lost_events = thread.lost_events;
-                (summary.thread_id, summary)
-            })
-            .collect::<HashMap<_, _>>();
-        let mut objects = Vec::new();
-        for event in &decoded.events {
-            if hidden_internal_thread_ids.contains(&event.thread_id) {
-                continue;
-            }
-            let id = event.thread_id.get();
-            let thread = threads.entry(id).or_insert_with(|| empty_thread_summary(id));
-            thread.retained_events += 1;
-            if let Some(&operation) = operations_by_kind.get(&event.kind) {
-                thread.operations[operation].events += 1;
-                if let Some(object) = event.object_id() {
-                    objects.push(ThreadObjectEvent {
-                        object_id: identities
-                            .and_then(|identities| identities.get(&(event.thread_id.get(), event.sequence.get())))
-                            .copied()
-                            .unwrap_or_else(|| object.get()),
-                        event,
-                    });
-                }
-            }
-        }
-        // A flat index replaces per-object vectors and per-thread object maps. Cache the
-        // object ID beside the reference so sorting does not chase the full event payload.
-        objects.sort_unstable_by(|left, right| {
-            left.object_id
-                .cmp(&right.object_id)
-                .then_with(|| left.event.thread_id.get().cmp(&right.event.thread_id.get()))
-                .then_with(|| operations_by_kind[&left.event.kind].cmp(&operations_by_kind[&right.event.kind]))
-        });
-        let mut stacks = ThreadStacks::new(addresses);
-        let relations = accumulate_thread_objects(&objects, &mut threads, operations_by_kind, &mut stacks);
-        for ((thread_id, operation, _), mut participant) in relations {
-            participant.objects.sort_unstable_by(|left, right| {
-                right
-                    .hotness()
-                    .cmp(&left.hotness())
-                    .then_with(|| right.related_events.cmp(&left.related_events))
-                    .then_with(|| left.object_id.cmp(&right.object_id))
-            });
-            threads
-                .get_mut(&thread_id)
-                .unwrap_or_else(|| unreachable!("relations only refer to indexed threads"))
-                .operations[operation]
-                .participants
-                .push(participant);
-        }
-        let mut threads = threads
-            .into_values()
-            .map(|mut thread| {
-                thread.total_events = thread.total_events.max(thread.retained_events);
-                for operation in &mut thread.operations {
-                    operation.participants.sort_unstable_by_key(|participant| participant.thread_id);
-                }
-                thread.operations.retain(|operation| operation.events != 0);
-                thread
-            })
-            .collect::<Vec<_>>();
-        threads.sort_unstable_by_key(|thread| {
-            (
-                std::cmp::Reverse(thread.retained_events),
-                std::cmp::Reverse(thread.lost_events),
-                thread.thread_id,
-            )
-        });
-        Self {
-            threads,
-            hidden_internal_threads: hidden_internal_thread_ids.len(),
-        }
-    }
-
-    #[cfg(test)]
-    fn from_events_reference(
-        decoded: &seismograph::recorder::event::Events,
-        addresses: &[seismograph_rallocator::callers::AddressLookup],
-    ) -> Self {
-        #[derive(Default)]
-        struct Metadata {
-            name: String,
-            total_events: u64,
-            lost_events: u64,
-        }
-
-        let mut stacks = ThreadStacks::new(addresses);
-        let hidden_internal_thread_ids = decoded
-            .threads
-            .iter()
-            .filter(|thread| thread.name.starts_with("seismograph-monitor"))
-            .map(|thread| thread.thread_id)
-            .collect::<HashSet<_>>();
-        let mut metadata = decoded
-            .threads
-            .iter()
-            .filter(|thread| !hidden_internal_thread_ids.contains(&thread.thread_id))
-            .map(|thread| {
-                (
-                    thread.thread_id.get(),
-                    Metadata {
-                        name: thread.name.clone(),
-                        total_events: thread.total_events,
-                        lost_events: thread.lost_events,
-                    },
-                )
-            })
-            .collect::<BTreeMap<_, _>>();
-        let mut events_by_thread = HashMap::<u64, Vec<&seismograph::recorder::event::Event>>::new();
-        let mut events_by_object = HashMap::<u64, Vec<&seismograph::recorder::event::Event>>::new();
-        for event in &decoded.events {
-            if hidden_internal_thread_ids.contains(&event.thread_id) {
-                continue;
-            }
-            metadata.entry(event.thread_id.get()).or_default();
-            events_by_thread.entry(event.thread_id.get()).or_default().push(event);
-            if let Some(object_id) = event.object_id() {
-                events_by_object.entry(object_id.get()).or_default().push(event);
-            }
-        }
-        let mut threads = metadata
-            .into_iter()
-            .map(|(thread_id, metadata)| {
-                let events = events_by_thread.get(&thread_id).map_or(&[][..], Vec::as_slice);
-                let retained_events = u64::try_from(events.len()).unwrap_or(u64::MAX);
-                let operations = ThreadOperationKind::ALL
-                    .into_iter()
-                    .map(|kind| ThreadOperation::from_events(kind, events, &events_by_object, &decoded.threads, &mut stacks))
-                    .filter(|operation| operation.events != 0)
-                    .collect();
-                ThreadSummary {
-                    thread_id,
-                    name: metadata.name,
-                    total_events: metadata.total_events.max(retained_events),
-                    retained_events,
-                    lost_events: metadata.lost_events,
-                    operations,
-                }
-            })
-            .collect::<Vec<_>>();
-        threads.sort_unstable_by_key(|thread| {
-            (
-                std::cmp::Reverse(thread.retained_events),
-                std::cmp::Reverse(thread.lost_events),
-                thread.thread_id,
-            )
-        });
-        Self {
-            threads,
-            hidden_internal_threads: hidden_internal_thread_ids.len(),
-        }
-    }
-}
-
-fn empty_thread_summary(thread_id: u64) -> ThreadSummary {
-    ThreadSummary {
-        thread_id,
-        name: String::new(),
-        total_events: 0,
-        retained_events: 0,
-        lost_events: 0,
-        operations: ThreadOperationKind::ALL
-            .into_iter()
-            .map(|kind| ThreadOperation {
-                kind,
-                events: 0,
-                objects: 0,
-                participants: Vec::new(),
-            })
-            .collect(),
-    }
-}
-
-struct ThreadObjectEvent<'a> {
-    object_id: u64,
-    event: &'a seismograph::recorder::event::Event,
-}
-
-fn accumulate_thread_objects<'a>(
-    objects: &[ThreadObjectEvent<'a>],
-    threads: &mut HashMap<u64, ThreadSummary>,
-    operations_by_kind: &HashMap<EventKind, usize>,
-    stacks: &mut ThreadStacks<'a>,
-) -> HashMap<(u64, usize, u64), ThreadParticipant> {
-    let mut relations = HashMap::<(u64, usize, u64), ThreadParticipant>::new();
-    for object in objects.chunk_by(|left, right| left.object_id == right.object_id) {
-        for selected in object.chunk_by(|left, right| left.event.thread_id == right.event.thread_id && left.event.kind == right.event.kind)
-        {
-            let first = &selected[0];
-            let thread_id = first.event.thread_id.get();
-            let operation = *operations_by_kind
-                .get(&first.event.kind)
-                .expect("the index includes every operation used to collect objects");
-            let kind = ThreadOperationKind::ALL[operation];
-            threads
-                .get_mut(&thread_id)
-                .unwrap_or_else(|| unreachable!("all event threads were indexed"))
-                .operations[operation]
-                .objects += 1;
-            let mut selected_stacks = None;
-            for related in object.chunk_by(|left, right| left.event.thread_id == right.event.thread_id) {
-                let participant_id = related[0].event.thread_id.get();
-                let related_events = related
-                    .iter()
-                    .filter(|event| kind.is_related(event.event.kind))
-                    .map(|event| event.event);
-                let count = u64::try_from(related_events.clone().count()).unwrap_or(u64::MAX);
-                if count == 0 {
-                    continue;
-                }
-                let selected_stacks =
-                    selected_stacks.get_or_insert_with(|| thread_stacks(selected.iter().map(|event| event.event), kind, stacks));
-                let participant = relations
-                    .entry((thread_id, operation, participant_id))
-                    .or_insert_with(|| ThreadParticipant {
-                        thread_id: participant_id,
-                        name: threads.get(&participant_id).map_or_else(String::new, |thread| thread.name.clone()),
-                        events: 0,
-                        objects: Vec::new(),
-                    });
-                participant.events = participant.events.saturating_add(count);
-                participant.objects.push(ThreadObject {
-                    object_id: first.object_id,
-                    selected_events: u64::try_from(selected.len()).unwrap_or(u64::MAX),
-                    related_events: count,
-                    selected_stacks: selected_stacks.clone(),
-                    related_stacks: thread_stacks(related_events, kind, stacks),
-                });
-            }
-        }
-    }
-    relations
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ThreadSummary {
-    pub(super) thread_id: u64,
-    pub(super) name: String,
-    pub(super) total_events: u64,
-    pub(super) retained_events: u64,
-    pub(super) lost_events: u64,
-    pub(super) operations: Vec<ThreadOperation>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ThreadOperation {
-    pub(super) kind: ThreadOperationKind,
-    pub(super) events: u64,
-    pub(super) objects: u64,
-    pub(super) participants: Vec<ThreadParticipant>,
-}
-
-impl ThreadOperation {
-    #[cfg(test)]
-    fn from_events<'a>(
-        kind: ThreadOperationKind,
-        events: &[&'a seismograph::recorder::event::Event],
-        events_by_object: &HashMap<u64, Vec<&'a seismograph::recorder::event::Event>>,
-        thread_logs: &[seismograph::recorder::thread::ThreadLog],
-        stacks: &mut ThreadStacks<'a>,
-    ) -> Self {
-        #[derive(Default)]
-        struct ParticipantTotal<'a> {
-            objects: BTreeMap<u64, Vec<&'a seismograph::recorder::event::Event>>,
-            events: u64,
-        }
-
-        let matching = events
-            .iter()
-            .copied()
-            .filter(|event| event.kind == kind.event_kind())
-            .collect::<Vec<_>>();
-        let mut selected_by_object = HashMap::<u64, Vec<&seismograph::recorder::event::Event>>::new();
-        for event in &matching {
-            if let Some(object_id) = event.object_id() {
-                selected_by_object.entry(object_id.get()).or_default().push(event);
-            }
-        }
-        let mut totals = BTreeMap::<u64, ParticipantTotal<'_>>::new();
-        for object_id in selected_by_object.keys() {
-            for event in events_by_object.get(object_id).into_iter().flatten() {
-                let participant_id = event.thread_id.get();
-                if !kind.is_related(event.kind) {
-                    continue;
-                }
-                let total = totals.entry(participant_id).or_default();
-                total.objects.entry(*object_id).or_default().push(*event);
-                total.events = total.events.saturating_add(1);
-            }
-        }
-        let participants = totals
-            .into_iter()
-            .map(|(participant_id, total)| {
-                let mut participant_objects = total
-                    .objects
-                    .into_iter()
-                    .map(|(object_id, related_events)| {
-                        let selected_events = selected_by_object.get(&object_id).map_or(&[][..], Vec::as_slice);
-                        ThreadObject::from_events(kind, object_id, selected_events, &related_events, stacks)
-                    })
-                    .collect::<Vec<_>>();
-                participant_objects.sort_unstable_by(|left, right| {
-                    right
-                        .hotness()
-                        .cmp(&left.hotness())
-                        .then_with(|| right.related_events.cmp(&left.related_events))
-                        .then_with(|| left.object_id.cmp(&right.object_id))
-                });
-                ThreadParticipant {
-                    thread_id: participant_id,
-                    name: thread_logs
-                        .iter()
-                        .find(|thread| thread.thread_id.get() == participant_id)
-                        .map_or_else(String::new, |thread| thread.name.clone()),
-                    events: total.events,
-                    objects: participant_objects,
-                }
-            })
-            .collect();
-        Self {
-            kind,
-            events: u64::try_from(matching.len()).unwrap_or(u64::MAX),
-            objects: u64::try_from(selected_by_object.len()).unwrap_or(u64::MAX),
-            participants,
-        }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ThreadParticipant {
-    pub(super) thread_id: u64,
-    pub(super) name: String,
-    pub(super) events: u64,
-    pub(super) objects: Vec<ThreadObject>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ThreadObject {
-    pub(super) object_id: u64,
-    pub(super) selected_events: u64,
-    pub(super) related_events: u64,
-    selected_stacks: ThreadStackSet,
-    related_stacks: ThreadStackSet,
-}
-
-impl ThreadObject {
-    #[cfg(test)]
-    fn from_events<'a>(
-        kind: ThreadOperationKind,
-        object_id: u64,
-        selected_events: &[&'a seismograph::recorder::event::Event],
-        related_events: &[&'a seismograph::recorder::event::Event],
-        stacks: &mut ThreadStacks<'a>,
-    ) -> Self {
-        Self {
-            object_id,
-            selected_events: u64::try_from(selected_events.len()).unwrap_or(u64::MAX),
-            related_events: u64::try_from(related_events.len()).unwrap_or(u64::MAX),
-            selected_stacks: thread_stacks(selected_events.iter().copied(), kind, stacks),
-            related_stacks: thread_stacks(related_events.iter().copied(), kind, stacks),
-        }
-    }
-
-    pub(super) const fn hotness(&self) -> u64 {
-        self.selected_events.saturating_add(self.related_events)
-    }
-
-    pub(super) fn selected_stack(&self) -> Option<&ThreadStack> {
-        self.selected_stacks.first()
-    }
-
-    pub(super) fn related_stack(&self) -> Option<&ThreadStack> {
-        self.related_stacks.first()
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct ThreadStack {
-    pub(super) count: u64,
-    frames: Arc<ThreadFrames>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct ThreadFrames {
-    application: Vec<String>,
-    complete: Vec<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum ThreadStackSet {
-    Empty,
-    One(ThreadStack),
-    Many(Vec<ThreadStack>),
-}
-
-impl ThreadStackSet {
-    fn first(&self) -> Option<&ThreadStack> {
-        match self {
-            Self::Empty => None,
-            Self::One(stack) => Some(stack),
-            Self::Many(stacks) => stacks.first(),
-        }
-    }
-}
-
-impl From<Vec<ThreadStack>> for ThreadStackSet {
-    fn from(mut stacks: Vec<ThreadStack>) -> Self {
-        match stacks.len() {
-            0 => Self::Empty,
-            1 => Self::One(stacks.remove(0)),
-            _ => Self::Many(stacks),
-        }
-    }
-}
-
-impl ThreadStack {
-    pub(super) fn stack(&self, filter: AllocationStackFilter) -> &[String] {
-        match filter {
-            AllocationStackFilter::Application => &self.frames.application,
-            AllocationStackFilter::All => &self.frames.complete,
-        }
-    }
-}
-
-/// Resolves each distinct stack once, even when millions of objects share it.
-struct ThreadStacks<'a> {
-    lookups: HashMap<u64, &'a seismograph_rallocator::callers::AddressLookup>,
-    allocation: HashMap<&'a [seismograph::recorder::event::Address], ThreadStack>,
-    primitive: HashMap<&'a [seismograph::recorder::event::Address], ThreadStack>,
-}
-
-impl<'a> ThreadStacks<'a> {
-    fn new(addresses: &'a [seismograph_rallocator::callers::AddressLookup]) -> Self {
-        Self {
-            lookups: addresses.iter().map(|lookup| (lookup.address, lookup)).collect(),
-            allocation: HashMap::new(),
-            primitive: HashMap::new(),
-        }
-    }
-
-    fn get(&mut self, addresses: &'a [seismograph::recorder::event::Address], kind: ThreadOperationKind, count: u64) -> ThreadStack {
-        let cache = if kind.is_allocation() {
-            &mut self.allocation
-        } else {
-            &mut self.primitive
-        };
-        let stack = cache.entry(addresses).or_insert_with(|| {
-            let addresses = addresses.iter().map(|address| address.get()).collect::<Vec<_>>();
-            let format = |filter| {
-                if kind.is_allocation() {
-                    hotspot_stack(&addresses, &self.lookups, filter)
-                } else {
-                    primitive_stack(&addresses, &self.lookups, filter)
-                }
-            };
-            ThreadStack {
-                count: 0,
-                frames: Arc::new(ThreadFrames {
-                    application: format(AllocationStackFilter::Application),
-                    complete: format(AllocationStackFilter::All),
-                }),
-            }
-        });
-        ThreadStack { count, ..stack.clone() }
-    }
-}
-
-fn thread_stacks<'a>(
-    events: impl Iterator<Item = &'a seismograph::recorder::event::Event>,
-    kind: ThreadOperationKind,
-    cache: &mut ThreadStacks<'a>,
-) -> ThreadStackSet {
-    let mut events = events;
-    let Some(first) = events.next() else {
-        return ThreadStackSet::Empty;
-    };
-    let mut count = 1;
-    let second = loop {
-        let Some(event) = events.next() else {
-            return ThreadStackSet::One(cache.get(&first.call_stack, kind, count));
-        };
-        if event.call_stack != first.call_stack {
-            break event;
-        }
-        count += 1;
-    };
-    let mut totals = HashMap::<&[seismograph::recorder::event::Address], u64>::new();
-    totals.insert(&first.call_stack, count);
-    totals.insert(&second.call_stack, 1);
-    for event in events {
-        *totals.entry(&event.call_stack).or_default() += 1;
-    }
-    let mut stacks = totals
-        .into_iter()
-        .map(|(addresses, count)| cache.get(addresses, kind, count))
+pub(super) fn sorted_primitive_operations(group: &PrimitiveGroup, sort: PrimitiveSort, descending: bool) -> Vec<&PrimitiveOperation> {
+    let mut operations = group
+        .operations
+        .iter()
+        .filter(|operation| operation.events != 0)
         .collect::<Vec<_>>();
-    stacks.sort_unstable_by_key(|stack| std::cmp::Reverse(stack.count));
-    stacks.into()
+    operations.sort_unstable_by(|left, right| {
+        let contention = right.kind.is_contention().cmp(&left.kind.is_contention());
+        let ordering = match sort {
+            PrimitiveSort::Events => left.events.cmp(&right.events),
+            PrimitiveSort::Objects => left.objects.cmp(&right.objects),
+            PrimitiveSort::Threads => left.threads.cmp(&right.threads),
+            PrimitiveSort::Hotspots => left.hotspots.len().cmp(&right.hotspots.len()),
+        }
+        .then_with(|| left.events.cmp(&right.events));
+        contention.then(if descending { ordering.reverse() } else { ordering })
+    });
+    operations
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub(super) enum ThreadOperationKind {
-    Allocation,
-    Reallocation,
-    Deallocation,
-    ArcCreate,
-    ArcClone,
-    ArcDeref,
-    ArcDrop,
-    ArcRelocate,
-    MutexAccess,
-    MutexContention,
-    MutexRelease,
-    RwLockReadAccess,
-    RwLockReadContention,
-    RwLockReadRelease,
-    RwLockWriteAccess,
-    RwLockWriteContention,
-    RwLockWriteRelease,
-    BarrierAccess,
-    BarrierContention,
-    BarrierRelease,
-    CondvarAccess,
-    CondvarContention,
-    CondvarNotify,
-    NotifyAccess,
-    NotifyContention,
-    NotifySignal,
-    OnceAccess,
-    OnceContention,
-    OnceInitialize,
-    ChannelSend,
-    ChannelSendContention,
-    ChannelReceive,
-    ChannelReceiveContention,
-    ChannelClose,
-    ChannelHighWatermark,
-    LockPoisoned,
-    LockPoisonObserved,
-    LockPoisonCleared,
-}
-
-impl ThreadOperationKind {
-    pub(super) const ALL: [Self; 38] = [
-        Self::Allocation,
-        Self::Reallocation,
-        Self::Deallocation,
-        Self::ArcCreate,
-        Self::ArcClone,
-        Self::ArcDeref,
-        Self::ArcDrop,
-        Self::ArcRelocate,
-        Self::MutexAccess,
-        Self::MutexContention,
-        Self::MutexRelease,
-        Self::RwLockReadAccess,
-        Self::RwLockReadContention,
-        Self::RwLockReadRelease,
-        Self::RwLockWriteAccess,
-        Self::RwLockWriteContention,
-        Self::RwLockWriteRelease,
-        Self::BarrierAccess,
-        Self::BarrierContention,
-        Self::BarrierRelease,
-        Self::CondvarAccess,
-        Self::CondvarContention,
-        Self::CondvarNotify,
-        Self::NotifyAccess,
-        Self::NotifyContention,
-        Self::NotifySignal,
-        Self::OnceAccess,
-        Self::OnceContention,
-        Self::OnceInitialize,
-        Self::ChannelSend,
-        Self::ChannelSendContention,
-        Self::ChannelReceive,
-        Self::ChannelReceiveContention,
-        Self::ChannelClose,
-        Self::ChannelHighWatermark,
-        Self::LockPoisoned,
-        Self::LockPoisonObserved,
-        Self::LockPoisonCleared,
-    ];
-
-    pub(super) const fn label(self) -> &'static str {
-        match self {
-            Self::Allocation => "Allocation",
-            Self::Reallocation => "Allocation resize",
-            Self::Deallocation => "Deallocation",
-            Self::ArcCreate => "Arc create",
-            Self::ArcClone => "Arc clone",
-            Self::ArcDeref => "Arc deref",
-            Self::ArcDrop => "Arc final drop",
-            Self::ArcRelocate => "Arc relocation",
-            Self::MutexAccess => "Mutex acquisition",
-            Self::MutexContention => "Mutex contention",
-            Self::MutexRelease => "Mutex release",
-            Self::RwLockReadAccess => "RwLock read acquisition",
-            Self::RwLockReadContention => "RwLock read contention",
-            Self::RwLockReadRelease => "RwLock read release",
-            Self::RwLockWriteAccess => "RwLock write acquisition",
-            Self::RwLockWriteContention => "RwLock write contention",
-            Self::RwLockWriteRelease => "RwLock write release",
-            Self::BarrierAccess => "Barrier completed wait",
-            Self::BarrierContention => "Barrier blocked wait",
-            Self::BarrierRelease => "Barrier generation release",
-            Self::CondvarAccess => "Condvar completed wait",
-            Self::CondvarContention => "Condvar blocked wait",
-            Self::CondvarNotify => "Condvar notification",
-            Self::NotifyAccess => "Notify completed wait",
-            Self::NotifyContention => "Notify no immediate permit",
-            Self::NotifySignal => "Notify notification",
-            Self::OnceAccess => "Once value access",
-            Self::OnceContention => "Once initialization contention",
-            Self::OnceInitialize => "Once initialization",
-            Self::ChannelSend => "Channel send",
-            Self::ChannelSendContention => "Channel send contention",
-            Self::ChannelReceive => "Channel receive",
-            Self::ChannelReceiveContention => "Channel receive wait (empty)",
-            Self::ChannelClose => "Channel close",
-            Self::ChannelHighWatermark => "Channel high watermark",
-            Self::LockPoisoned => "Lock poisoned",
-            Self::LockPoisonObserved => "Lock poison observed",
-            Self::LockPoisonCleared => "Lock poison cleared",
-        }
-    }
-
-    pub(super) const fn relationship_label(self) -> &'static str {
-        match self {
-            Self::Allocation => "Threads that resized or deallocated these allocations",
-            Self::Reallocation => "Threads observed on these allocation lifetimes",
-            Self::Deallocation => "Threads that created or resized these allocations",
-            Self::ArcCreate | Self::ArcClone | Self::ArcDeref | Self::ArcDrop | Self::ArcRelocate => {
-                "Threads (including self) observed on the same Arc objects"
-            }
-            Self::MutexAccess | Self::MutexContention | Self::MutexRelease => "Threads (including self) observed on the same Mutex objects",
-            Self::RwLockReadAccess
-            | Self::RwLockReadContention
-            | Self::RwLockReadRelease
-            | Self::RwLockWriteAccess
-            | Self::RwLockWriteContention
-            | Self::RwLockWriteRelease => "Threads (including self) observed on the same RwLock objects",
-            Self::BarrierAccess | Self::BarrierContention | Self::BarrierRelease => {
-                "Threads (including self) observed on the same Barrier objects"
-            }
-            Self::CondvarAccess | Self::CondvarContention | Self::CondvarNotify => {
-                "Threads (including self) observed on the same Condvar objects"
-            }
-            Self::NotifyAccess | Self::NotifyContention | Self::NotifySignal => {
-                "Threads (including self) observed on the same Notify objects"
-            }
-            Self::OnceAccess | Self::OnceContention | Self::OnceInitialize => {
-                "Threads (including self) observed on the same once-initialized objects"
-            }
-            Self::ChannelSend
-            | Self::ChannelSendContention
-            | Self::ChannelReceive
-            | Self::ChannelReceiveContention
-            | Self::ChannelClose
-            | Self::ChannelHighWatermark => "Threads (including self) observed on the same Channel objects",
-            Self::LockPoisoned | Self::LockPoisonObserved | Self::LockPoisonCleared => {
-                "Threads (including self) observed on the same Mutex or RwLock objects"
-            }
-        }
-    }
-
-    pub(super) const fn is_contention(self) -> bool {
-        matches!(
-            self,
-            Self::MutexContention
-                | Self::RwLockReadContention
-                | Self::RwLockWriteContention
-                | Self::BarrierContention
-                | Self::CondvarContention
-                | Self::NotifyContention
-                | Self::OnceContention
-                | Self::ChannelSendContention
-        )
-    }
-
-    pub(super) const fn is_allocation(self) -> bool {
-        matches!(self, Self::Allocation | Self::Reallocation | Self::Deallocation)
-    }
-
-    pub(super) const fn event_kind(self) -> seismograph::recorder::event::EventKind {
-        match self {
-            Self::Allocation => EventKind::Allocation,
-            Self::Reallocation => EventKind::Reallocation,
-            Self::Deallocation => EventKind::Deallocation,
-            Self::ArcCreate => EventKind::ArcCreate,
-            Self::ArcClone => EventKind::ArcClone,
-            Self::ArcDeref => EventKind::ArcDeref,
-            Self::ArcDrop => EventKind::ArcDrop,
-            Self::ArcRelocate => EventKind::ArcRelocate,
-            Self::MutexAccess => EventKind::MutexAccess,
-            Self::MutexContention => EventKind::MutexContention,
-            Self::MutexRelease => EventKind::MutexRelease,
-            Self::RwLockReadAccess => EventKind::RwLockReadAccess,
-            Self::RwLockReadContention => EventKind::RwLockReadContention,
-            Self::RwLockReadRelease => EventKind::RwLockReadRelease,
-            Self::RwLockWriteAccess => EventKind::RwLockWriteAccess,
-            Self::RwLockWriteContention => EventKind::RwLockWriteContention,
-            Self::RwLockWriteRelease => EventKind::RwLockWriteRelease,
-            Self::BarrierAccess => EventKind::BarrierAccess,
-            Self::BarrierContention => EventKind::BarrierContention,
-            Self::BarrierRelease => EventKind::BarrierRelease,
-            Self::CondvarAccess => EventKind::CondvarAccess,
-            Self::CondvarContention => EventKind::CondvarContention,
-            Self::CondvarNotify => EventKind::CondvarNotify,
-            Self::NotifyAccess => EventKind::NotifyAccess,
-            Self::NotifyContention => EventKind::NotifyContention,
-            Self::NotifySignal => EventKind::NotifySignal,
-            Self::OnceAccess => EventKind::OnceAccess,
-            Self::OnceContention => EventKind::OnceContention,
-            Self::OnceInitialize => EventKind::OnceInitialize,
-            Self::ChannelSend => EventKind::ChannelSend,
-            Self::ChannelSendContention => EventKind::ChannelSendContention,
-            Self::ChannelReceive => EventKind::ChannelReceive,
-            Self::ChannelReceiveContention => EventKind::ChannelReceiveContention,
-            Self::ChannelClose => EventKind::ChannelClose,
-            Self::ChannelHighWatermark => EventKind::ChannelHighWatermark,
-            Self::LockPoisoned => EventKind::LockPoisoned,
-            Self::LockPoisonObserved => EventKind::LockPoisonObserved,
-            Self::LockPoisonCleared => EventKind::LockPoisonCleared,
-        }
-    }
-
-    const fn is_related(self, kind: seismograph::recorder::event::EventKind) -> bool {
-        match self {
-            Self::Allocation => matches!(kind, EventKind::Reallocation | EventKind::Deallocation),
-            Self::Reallocation => matches!(kind, EventKind::Allocation | EventKind::Reallocation | EventKind::Deallocation),
-            Self::Deallocation => matches!(kind, EventKind::Allocation | EventKind::Reallocation),
-            Self::ArcCreate | Self::ArcClone | Self::ArcDeref | Self::ArcDrop | Self::ArcRelocate => matches!(
-                kind,
-                EventKind::ArcCreate | EventKind::ArcClone | EventKind::ArcDeref | EventKind::ArcDrop | EventKind::ArcRelocate
-            ),
-            Self::MutexAccess | Self::MutexContention | Self::MutexRelease => {
-                matches!(
-                    kind,
-                    EventKind::MutexAccess
-                        | EventKind::MutexContention
-                        | EventKind::MutexRelease
-                        | EventKind::LockPoisoned
-                        | EventKind::LockPoisonObserved
-                        | EventKind::LockPoisonCleared
-                )
-            }
-            Self::RwLockReadAccess
-            | Self::RwLockReadContention
-            | Self::RwLockReadRelease
-            | Self::RwLockWriteAccess
-            | Self::RwLockWriteContention
-            | Self::RwLockWriteRelease => matches!(
-                kind,
-                EventKind::RwLockReadAccess
-                    | EventKind::RwLockReadContention
-                    | EventKind::RwLockReadRelease
-                    | EventKind::RwLockWriteAccess
-                    | EventKind::RwLockWriteContention
-                    | EventKind::RwLockWriteRelease
-                    | EventKind::LockPoisoned
-                    | EventKind::LockPoisonObserved
-                    | EventKind::LockPoisonCleared
-            ),
-            Self::BarrierAccess | Self::BarrierContention | Self::BarrierRelease => matches!(
-                kind,
-                EventKind::BarrierAccess | EventKind::BarrierContention | EventKind::BarrierRelease
-            ),
-            Self::CondvarAccess | Self::CondvarContention | Self::CondvarNotify => matches!(
-                kind,
-                EventKind::CondvarAccess | EventKind::CondvarContention | EventKind::CondvarNotify
-            ),
-            Self::NotifyAccess | Self::NotifyContention | Self::NotifySignal => {
-                matches!(
-                    kind,
-                    EventKind::NotifyAccess | EventKind::NotifyContention | EventKind::NotifySignal
-                )
-            }
-            Self::OnceAccess | Self::OnceContention | Self::OnceInitialize => {
-                matches!(kind, EventKind::OnceAccess | EventKind::OnceContention | EventKind::OnceInitialize)
-            }
-            Self::ChannelSend
-            | Self::ChannelSendContention
-            | Self::ChannelReceive
-            | Self::ChannelReceiveContention
-            | Self::ChannelClose
-            | Self::ChannelHighWatermark => matches!(
-                kind,
-                EventKind::ChannelSend
-                    | EventKind::ChannelSendContention
-                    | EventKind::ChannelReceive
-                    | EventKind::ChannelReceiveContention
-                    | EventKind::ChannelClose
-                    | EventKind::ChannelHighWatermark
-            ),
-            Self::LockPoisoned | Self::LockPoisonObserved | Self::LockPoisonCleared => matches!(
-                kind,
-                EventKind::MutexAccess
-                    | EventKind::MutexContention
-                    | EventKind::MutexRelease
-                    | EventKind::RwLockReadAccess
-                    | EventKind::RwLockReadContention
-                    | EventKind::RwLockReadRelease
-                    | EventKind::RwLockWriteAccess
-                    | EventKind::RwLockWriteContention
-                    | EventKind::RwLockWriteRelease
-                    | EventKind::LockPoisoned
-                    | EventKind::LockPoisonObserved
-                    | EventKind::LockPoisonCleared
-            ),
-        }
-    }
-}
+#[cfg(test)]
+use seismograph_model::thread_summary::{ThreadObject, ThreadSnapshot, ThreadStack};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum AllocationSort {
@@ -1909,6 +180,32 @@ impl AllocationSort {
             Self::LiveBytes => Self::LiveAllocations,
         }
     }
+}
+
+pub(super) fn sorted_allocation_hotspots(
+    allocations: &AllocationSnapshot,
+    sort: AllocationSort,
+    descending: bool,
+) -> Vec<&AllocationHotspot> {
+    let mut hotspots = allocations.hotspots.iter().collect::<Vec<_>>();
+    hotspots.sort_unstable_by(|left, right| {
+        let ordering = match sort {
+            AllocationSort::Allocations => left.allocations.cmp(&right.allocations),
+            AllocationSort::AllocatedBytes => left.allocated_bytes.cmp(&right.allocated_bytes),
+            AllocationSort::AverageBytes => average_bytes(left).cmp(&average_bytes(right)),
+            AllocationSort::MaximumBytes => left.max_allocation_bytes.cmp(&right.max_allocation_bytes),
+            AllocationSort::LiveAllocations => left.live_allocations.cmp(&right.live_allocations),
+            AllocationSort::LiveBytes => left.live_bytes.cmp(&right.live_bytes),
+        }
+        .then_with(|| left.allocated_bytes.cmp(&right.allocated_bytes))
+        .then_with(|| left.allocations.cmp(&right.allocations));
+        if descending { ordering.reverse() } else { ordering }
+    });
+    hotspots
+}
+
+fn average_bytes(hotspot: &AllocationHotspot) -> u64 {
+    hotspot.allocated_bytes.checked_div(hotspot.allocations).unwrap_or_default()
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2320,295 +617,6 @@ fn memory_bucket(
     }
 }
 
-pub(super) fn deallocated_allocations(snapshot: &crate::allocator_view::Snapshot) -> HashSet<(u64, u64)> {
-    // Remote frees carry the allocating owner's key but the freeing thread's sequence,
-    // so the encoded order does not guarantee that allocations precede deallocations.
-    snapshot
-        .callers
-        .iter()
-        .flat_map(|callers| &callers.events)
-        .filter(|event| event.kind == seismograph_rallocator::callers::EventKind::Deallocated)
-        .map(|event| (event.thread_log_id, event.allocation_id))
-        .collect()
-}
-
-fn allocation_records(
-    events: &[seismograph_rallocator::callers::Event],
-    callers: &seismograph_rallocator::callers::Callers,
-    deallocated: &HashSet<(u64, u64)>,
-    lookups: &HashMap<u64, &seismograph_rallocator::callers::AddressLookup>,
-) -> Vec<AllocationRecord> {
-    use seismograph_rallocator::callers::EventKind;
-
-    let names = callers
-        .thread_names
-        .iter()
-        .map(|thread| (thread.thread_id, Arc::<str>::from(thread.name.as_str())))
-        .collect::<HashMap<_, _>>();
-    let unnamed = Arc::<str>::from("unnamed");
-    let mut record_stacks = HashMap::<&[u64], (Arc<[String]>, Arc<[String]>)>::new();
-    events
-        .iter()
-        .map(|event| {
-            let actor = names.get(&event.event_thread_id).unwrap_or(&unnamed);
-            let operation = match event.kind {
-                EventKind::Allocated => "alloc",
-                EventKind::Reallocated => "resize",
-                _ => "free",
-            };
-            let correlation = if event.kind == EventKind::Deallocated && !event.allocation_recorded {
-                "orphan free (no retained allocation)"
-            } else if !event.allocation_recorded {
-                // Allocations retain their origin, and orphan frees were handled above.
-                "orphan resize (no retained allocation)"
-            } else if deallocated.contains(&(event.thread_log_id, event.allocation_id)) {
-                "matched retained allocation/free pair (source capture)"
-            } else {
-                "unmatched allocation evidence (NOT proven live)"
-            };
-            let (application, complete) = record_stacks.entry(&event.call_stack).or_insert_with(|| {
-                (
-                    hotspot_stack(&event.call_stack, lookups, AllocationStackFilter::Application).into(),
-                    hotspot_stack(&event.call_stack, lookups, AllocationStackFilter::All).into(),
-                )
-            });
-            AllocationRecord {
-                operation,
-                correlation,
-                actor_id: event.event_thread_id,
-                actor_name: Arc::clone(actor),
-                sequence: event.sequence,
-                lifetime_id: event.allocation_id,
-                origin_log: event.thread_log_id,
-                address: event.address,
-                size: event.size,
-                alignment: event.align,
-                heap_key: event.heap_id,
-                resize: event.reallocation,
-                application_stack: Arc::clone(application),
-                complete_stack: Arc::clone(complete),
-            }
-        })
-        .collect()
-}
-
-impl AllocationSnapshot {
-    #[cfg(test)]
-    pub(super) fn from_snapshot(snapshot: &crate::allocator_view::Snapshot) -> Self {
-        Self::from_snapshot_with_deallocated(snapshot, &deallocated_allocations(snapshot))
-    }
-
-    pub(super) fn from_snapshot_with_deallocated(snapshot: &crate::allocator_view::Snapshot, deallocated: &HashSet<(u64, u64)>) -> Self {
-        Self::from_snapshot_with_events(
-            snapshot,
-            deallocated,
-            snapshot.callers.as_ref().map_or(&[], |callers| callers.events.as_slice()),
-        )
-    }
-
-    pub(super) fn from_snapshot_with_events(
-        snapshot: &crate::allocator_view::Snapshot,
-        deallocated: &HashSet<(u64, u64)>,
-        events: &[seismograph_rallocator::callers::Event],
-    ) -> Self {
-        use seismograph_rallocator::callers::EventKind;
-
-        #[derive(Default)]
-        struct Total {
-            allocations: u64,
-            allocated_bytes: u64,
-            max_allocation_bytes: u64,
-            live_allocations: u64,
-            live_bytes: u64,
-        }
-
-        let Some(callers) = &snapshot.callers else {
-            return Self {
-                records: Vec::new(),
-                thread_count: 0,
-                total_events: 0,
-                retained_events: 0,
-                lost_events: 0,
-                hotspots: Vec::new(),
-            };
-        };
-        let mut totals = HashMap::<&[u64], Total>::new();
-        for event in events.iter().filter(|event| event.kind == EventKind::Allocated) {
-            let total = totals.entry(&event.call_stack).or_default();
-            total.allocations = total.allocations.saturating_add(1);
-            total.allocated_bytes = total.allocated_bytes.saturating_add(event.size);
-            total.max_allocation_bytes = total.max_allocation_bytes.max(event.size);
-            if !deallocated.contains(&(event.thread_log_id, event.allocation_id)) {
-                total.live_allocations = total.live_allocations.saturating_add(1);
-                total.live_bytes = total.live_bytes.saturating_add(event.resized_size.unwrap_or(event.size));
-            }
-        }
-        let lookups = snapshot
-            .addresses
-            .iter()
-            .map(|lookup| (lookup.address, lookup))
-            .collect::<HashMap<_, _>>();
-        let records = allocation_records(events, callers, deallocated, &lookups);
-        let mut hotspots = totals
-            .into_iter()
-            .map(|(stack, total)| {
-                let application_stack = hotspot_stack(stack, &lookups, AllocationStackFilter::Application);
-                let complete_stack = hotspot_stack(stack, &lookups, AllocationStackFilter::All);
-                AllocationHotspot {
-                    allocations: total.allocations,
-                    allocated_bytes: total.allocated_bytes,
-                    max_allocation_bytes: total.max_allocation_bytes,
-                    live_allocations: total.live_allocations,
-                    live_bytes: total.live_bytes,
-                    application_stack,
-                    complete_stack,
-                }
-            })
-            .collect::<Vec<_>>();
-        hotspots.sort_unstable_by(|left, right| {
-            right
-                .allocations
-                .cmp(&left.allocations)
-                .then_with(|| right.allocated_bytes.cmp(&left.allocated_bytes))
-                .then_with(|| right.live_bytes.cmp(&left.live_bytes))
-        });
-        Self {
-            records,
-            thread_count: u64::try_from(callers.threads.len()).unwrap_or(u64::MAX),
-            total_events: callers.total_events,
-            retained_events: u64::try_from(events.len()).unwrap_or(u64::MAX),
-            lost_events: callers.lost_events,
-            hotspots,
-        }
-    }
-
-    pub(super) fn sorted_hotspots(&self, sort: AllocationSort, descending: bool) -> Vec<&AllocationHotspot> {
-        let mut hotspots = self.hotspots.iter().collect::<Vec<_>>();
-        hotspots.sort_unstable_by(|left, right| {
-            let ordering = match sort {
-                AllocationSort::Allocations => left.allocations.cmp(&right.allocations),
-                AllocationSort::AllocatedBytes => left.allocated_bytes.cmp(&right.allocated_bytes),
-                AllocationSort::AverageBytes => average_bytes(left).cmp(&average_bytes(right)),
-                AllocationSort::MaximumBytes => left.max_allocation_bytes.cmp(&right.max_allocation_bytes),
-                AllocationSort::LiveAllocations => left.live_allocations.cmp(&right.live_allocations),
-                AllocationSort::LiveBytes => left.live_bytes.cmp(&right.live_bytes),
-            }
-            .then_with(|| left.allocated_bytes.cmp(&right.allocated_bytes))
-            .then_with(|| left.allocations.cmp(&right.allocations));
-            if descending { ordering.reverse() } else { ordering }
-        });
-        hotspots
-    }
-}
-
-fn average_bytes(hotspot: &AllocationHotspot) -> u64 {
-    hotspot.allocated_bytes.checked_div(hotspot.allocations).unwrap_or_default()
-}
-
-pub(super) fn hotspot_stack(
-    stack: &[u64],
-    lookups: &HashMap<u64, &seismograph_rallocator::callers::AddressLookup>,
-    filter: AllocationStackFilter,
-) -> Vec<String> {
-    let frames = stack
-        .iter()
-        .filter_map(|address| {
-            let lookup = lookups.get(address).copied();
-            (filter == AllocationStackFilter::All || !is_internal_allocation_frame(lookup)).then(|| format_hotspot_frame(*address, lookup))
-        })
-        .collect::<Vec<_>>();
-    if filter == AllocationStackFilter::Application && frames.is_empty() && !stack.is_empty() {
-        vec!["No application frames after filtering".into()]
-    } else {
-        frames
-    }
-}
-
-pub(super) fn primitive_stack(
-    stack: &[u64],
-    lookups: &HashMap<u64, &seismograph_rallocator::callers::AddressLookup>,
-    filter: AllocationStackFilter,
-) -> Vec<String> {
-    let frames = stack
-        .iter()
-        .filter_map(|address| {
-            let lookup = lookups.get(address).copied();
-            (filter == AllocationStackFilter::All || !is_internal_primitive_frame(lookup)).then(|| format_hotspot_frame(*address, lookup))
-        })
-        .collect::<Vec<_>>();
-    if filter == AllocationStackFilter::Application && frames.is_empty() && !stack.is_empty() {
-        vec!["No application frames after filtering".into()]
-    } else {
-        frames
-    }
-}
-
-fn is_internal_primitive_frame(lookup: Option<&seismograph_rallocator::callers::AddressLookup>) -> bool {
-    let Some(lookup) = lookup else {
-        return false;
-    };
-    if lookup.symbol.as_deref().is_some_and(|symbol| {
-        let symbol = symbol.trim_start_matches('<');
-        symbol.starts_with("performables::")
-            || symbol.starts_with("seismograph::")
-            || symbol.starts_with("std::")
-            || symbol.starts_with("alloc::")
-            || symbol.starts_with("core::")
-            || symbol.starts_with("backtrace::")
-    }) {
-        return true;
-    }
-    lookup.filename.as_deref().is_some_and(|filename| {
-        let filename = filename.replace('\\', "/").to_ascii_lowercase();
-        filename.contains("/performables/")
-            || filename.contains("/seismograph/")
-            || filename.contains("/library/std/src/")
-            || filename.contains("/library/alloc/src/")
-            || filename.contains("/library/core/src/")
-    })
-}
-
-fn is_internal_allocation_frame(lookup: Option<&seismograph_rallocator::callers::AddressLookup>) -> bool {
-    let Some(lookup) = lookup else {
-        return false;
-    };
-    if lookup.symbol.as_deref().is_some_and(|symbol| {
-        let symbol = symbol.trim_start_matches('<');
-        symbol.starts_with("rallocator::")
-            || symbol.starts_with("seismograph::")
-            || symbol.starts_with("seismograph_rallocator::")
-            || symbol.starts_with("std::")
-            || symbol.starts_with("alloc::")
-            || symbol.starts_with("core::")
-    }) {
-        return true;
-    }
-    lookup.filename.as_deref().is_some_and(|filename| {
-        let filename = filename.replace('\\', "/").to_ascii_lowercase();
-        filename.contains("/rallocator/")
-            || filename.contains("/seismograph/")
-            || filename.contains("/seismograph_rallocator/")
-            || filename.contains("/library/std/src/")
-            || filename.contains("/library/alloc/src/")
-            || filename.contains("/library/core/src/")
-    })
-}
-
-fn format_hotspot_frame(address: u64, lookup: Option<&seismograph_rallocator::callers::AddressLookup>) -> String {
-    let Some(lookup) = lookup else {
-        return format!("0x{address:016x}");
-    };
-    let symbol = lookup.symbol.clone().unwrap_or_else(|| format!("0x{address:016x}"));
-    let Some(filename) = &lookup.filename else {
-        return symbol;
-    };
-    let filename = filename.rsplit(['/', '\\']).next().unwrap_or(filename);
-    match lookup.line {
-        Some(line) => format!("{symbol} ({filename}:{line})"),
-        None => format!("{symbol} ({filename})"),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use seismograph::recorder::Policies;
@@ -2619,13 +627,45 @@ mod tests {
     use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
     use seismograph::recorder::runtime::{RuntimeEvent as RuntimeEventPayload, RuntimeId, TypeDescriptorId, WorkerId};
     use seismograph::recorder::thread::{ThreadId, ThreadLog};
+    use seismograph_model::runtime::{DurationSummary, TaskOutcomeSummary};
+    use seismograph_model::timeline::{ExecutionMetrics, Interval, median};
     use seismograph_rallocator::callers::{
         AddressLookup, AddressLookupFields, Callers, CallersFields, Event, EventFields, EventKind, HeapKind,
     };
 
-    use super::super::runtime::{DurationSummary, TaskOutcomeSummary};
-    use super::super::runtime_timeline::{ExecutionMetrics, Interval, median_nanos};
     use super::*;
+
+    fn d(nanos: u64) -> std::time::Duration {
+        std::time::Duration::from_nanos(nanos)
+    }
+
+    fn ds<const N: usize>(nanos: [u64; N]) -> [std::time::Duration; N] {
+        nanos.map(d)
+    }
+
+    fn is_internal_primitive_frame(lookup: Option<&AddressLookup>) -> bool {
+        let Some(lookup) = lookup else {
+            return false;
+        };
+        let lookups = HashMap::from([(lookup.address, lookup)]);
+        primitive_stack(&[lookup.address], &lookups, AllocationStackFilter::Application) == ["No application frames after filtering"]
+    }
+
+    fn is_internal_allocation_frame(lookup: Option<&AddressLookup>) -> bool {
+        let Some(lookup) = lookup else {
+            return false;
+        };
+        let lookups = HashMap::from([(lookup.address, lookup)]);
+        hotspot_stack(&[lookup.address], &lookups, AllocationStackFilter::Application) == ["No application frames after filtering"]
+    }
+
+    fn format_hotspot_frame(address: u64, lookup: Option<&AddressLookup>) -> String {
+        let lookups = lookup.into_iter().map(|lookup| (lookup.address, lookup)).collect::<HashMap<_, _>>();
+        hotspot_stack(&[address], &lookups, AllocationStackFilter::All)
+            .into_iter()
+            .next()
+            .unwrap()
+    }
 
     #[test]
     fn resized_retained_bytes_move_tiers_without_adding_allocation_traffic() {
@@ -2656,7 +696,7 @@ mod tests {
         callers.events = vec![allocation];
         snapshot.callers = Some(callers);
 
-        let allocations = AllocationSnapshot::from_snapshot(&snapshot);
+        let allocations = AllocationSnapshot::from_source(&snapshot);
         let memory = MemorySnapshot::from_snapshot(&snapshot);
 
         assert_eq!(
@@ -2785,9 +825,9 @@ mod tests {
                 thread_names: Vec::new(),
             }));
 
-            let allocation = AllocationSnapshot::from_snapshot(&snapshot);
+            let allocation = AllocationSnapshot::from_source(&snapshot);
             let record = &allocation.records[0];
-            assert_eq!(record.correlation, "orphan resize (no retained allocation)");
+            assert_eq!(record.correlation(), "orphan resize (no retained allocation)");
             let details = record.details();
             assert!(details[0].contains("actor recorder thread 22") && details[0].contains("sequence 7"));
             assert!(details[1].contains("lifetime #5") && details[1].contains("origin recorder log 11"));
@@ -2982,7 +1022,7 @@ mod tests {
             }),
             call_stack: Vec::new(),
         };
-        let summary = IoMonitorSnapshot::from_events(&Events {
+        let summary = IoSnapshot::from_events(&Events {
             total_events: 6,
             events: vec![
                 event(1, 1, RuntimeEventKind::IoReadStarted, 1, 1, 10, 0, IoOutcome::Pending),
@@ -3048,7 +1088,7 @@ mod tests {
             }),
             call_stack: Vec::new(),
         };
-        let summary = IoMonitorSnapshot::from_events(&Events {
+        let summary = IoSnapshot::from_events(&Events {
             events: vec![event(1, RuntimeEventKind::ArcClone), event(2, RuntimeEventKind::IoWriteStarted)],
             ..Events::default()
         });
@@ -3068,7 +1108,7 @@ mod tests {
     #[test]
     fn model_enum_navigation_and_labels_cover_every_variant() {
         assert_eq!(
-            PrimitiveKind::ALL.map(|kind| (kind.label(), kind.operations().len())),
+            PrimitiveKind::all().map(|kind| (kind.label(), kind.operations().len())),
             [
                 ("Arc", 5),
                 ("Mutex", 6),
@@ -3250,7 +1290,7 @@ mod tests {
             ),
             (true, false, true, false)
         );
-        for kind in PrimitiveKind::ALL {
+        for kind in PrimitiveKind::all() {
             for operation in operations {
                 let _ = kind.identifies(operation.event_kind());
             }
@@ -3310,46 +1350,38 @@ mod tests {
             },
         ];
 
+        let snapshot = ThreadSnapshot::from_events(
+            &Events {
+                events: events.into(),
+                ..Events::default()
+            },
+            &[],
+        );
+        let object = &snapshot.threads[0].operations[0].participants[0].objects[0];
+        let stack = object.selected_stack().unwrap();
         assert_eq!(
-            thread_stacks(events.iter(), ThreadOperationKind::ArcClone, &mut ThreadStacks::new(&[])),
-            ThreadStackSet::One(ThreadStack {
-                count: 2,
-                frames: Arc::new(ThreadFrames {
-                    application: vec!["0x0000000000001000".into()],
-                    complete: vec!["0x0000000000001000".into()],
-                }),
-            })
+            (stack.count, stack.stack(AllocationStackFilter::All)),
+            (2, &["0x0000000000001000".to_owned()][..])
         );
     }
 
     #[test]
     fn empty_thread_events_have_no_representative_stack() {
-        let stacks = thread_stacks(std::iter::empty(), ThreadOperationKind::ArcClone, &mut ThreadStacks::new(&[]));
-        assert_eq!((stacks.first(), &stacks), (None, &ThreadStackSet::Empty));
+        let object = ThreadObject::new(1, 0, 0, Vec::new(), Vec::new());
+        assert_eq!((object.selected_stack(), object.related_stack()), (None, None));
     }
 
     #[test]
     fn compact_stack_sets_preserve_the_first_stack_and_order() {
-        let stack = |count| ThreadStack {
-            count,
-            frames: Arc::new(ThreadFrames {
-                application: vec!["application::run".into()],
-                complete: vec!["application::run".into()],
-            }),
-        };
+        let stack = |count| ThreadStack::new(count, vec!["application::run".into()], vec!["application::run".into()]);
         let first = stack(3);
         let second = stack(1);
-        let empty = ThreadStackSet::from(Vec::new());
-        let one = ThreadStackSet::from(vec![first.clone()]);
-        let many = ThreadStackSet::from(vec![first.clone(), second.clone()]);
+        let empty = ThreadObject::new(1, 0, 0, Vec::new(), Vec::new());
+        let one = ThreadObject::new(1, 0, 0, vec![first.clone()], Vec::new());
+        let many = ThreadObject::new(1, 0, 0, vec![first.clone(), second], Vec::new());
         assert_eq!(
-            (empty, one, many.first(), &many),
-            (
-                ThreadStackSet::Empty,
-                ThreadStackSet::One(first.clone()),
-                Some(&first),
-                &ThreadStackSet::Many(vec![first.clone(), second]),
-            ),
+            (empty.selected_stack(), one.selected_stack(), many.selected_stack()),
+            (None, Some(&first), Some(&first)),
         );
     }
 
@@ -3467,33 +1499,31 @@ mod tests {
             }],
             ..Default::default()
         };
-        let canonical = |mut snapshot: ThreadSnapshot| {
-            for object in snapshot
-                .threads
-                .iter_mut()
-                .flat_map(|thread| &mut thread.operations)
-                .flat_map(|operation| &mut operation.participants)
-                .flat_map(|participant| &mut participant.objects)
-            {
-                for stacks in [&mut object.selected_stacks, &mut object.related_stacks] {
-                    if let ThreadStackSet::Many(stacks) = stacks {
-                        stacks.sort_unstable_by(|left, right| {
-                            left.count
-                                .cmp(&right.count)
-                                .then_with(|| left.frames.complete.cmp(&right.frames.complete))
-                        });
-                    }
-                }
-            }
+        let summarize = |snapshot: ThreadSnapshot| {
             snapshot
+                .threads
+                .into_iter()
+                .flat_map(|thread| {
+                    thread.operations.into_iter().map(move |operation| {
+                        (
+                            thread.thread_id,
+                            operation.kind,
+                            operation.events,
+                            operation.objects,
+                            operation
+                                .participants
+                                .iter()
+                                .map(|participant| (participant.thread_id, participant.events, participant.objects.len()))
+                                .collect::<Vec<_>>(),
+                        )
+                    })
+                })
+                .collect::<Vec<_>>()
         };
-        for _ in 0..2 {
-            assert_eq!(
-                canonical(ThreadSnapshot::from_events(&decoded, &[])),
-                canonical(ThreadSnapshot::from_events_reference(&decoded, &[])),
-            );
-            decoded.events.reverse();
-        }
+        let forward = summarize(ThreadSnapshot::from_events(&decoded, &[]));
+        decoded.events.reverse();
+        let reversed = summarize(ThreadSnapshot::from_events(&decoded, &[]));
+        assert_eq!(forward, reversed);
     }
 
     #[test]
@@ -3528,7 +1558,7 @@ mod tests {
             );
             let first = objects.first().unwrap().selected_stack().unwrap();
             let last = objects.last().unwrap().related_stack().unwrap();
-            assert!(Arc::ptr_eq(&first.frames, &last.frames));
+            assert_eq!(first.stack(AllocationStackFilter::All), last.stack(AllocationStackFilter::All));
         }
     }
 
@@ -3774,11 +1804,7 @@ mod tests {
                     events: 1,
                     objects: 2,
                     threads: 3,
-                    hotspots: vec![PrimitiveHotspot {
-                        count: 1,
-                        application_stack: Vec::new(),
-                        complete_stack: Vec::new(),
-                    }],
+                    hotspots: vec![PrimitiveHotspot::new(1, Vec::new(), Vec::new())],
                 },
                 PrimitiveOperation {
                     kind: PrimitiveOperationKind::ArcDeref,
@@ -3786,16 +1812,8 @@ mod tests {
                     objects: 3,
                     threads: 4,
                     hotspots: vec![
-                        PrimitiveHotspot {
-                            count: 1,
-                            application_stack: Vec::new(),
-                            complete_stack: Vec::new(),
-                        },
-                        PrimitiveHotspot {
-                            count: 1,
-                            application_stack: Vec::new(),
-                            complete_stack: Vec::new(),
-                        },
+                        PrimitiveHotspot::new(1, Vec::new(), Vec::new()),
+                        PrimitiveHotspot::new(1, Vec::new(), Vec::new()),
                     ],
                 },
             ],
@@ -3806,8 +1824,14 @@ mod tests {
             PrimitiveSort::Threads,
             PrimitiveSort::Hotspots,
         ] {
-            assert_eq!(operations.sorted_operations(sort, false)[0].kind, PrimitiveOperationKind::ArcClone);
-            assert_eq!(operations.sorted_operations(sort, true)[0].kind, PrimitiveOperationKind::ArcDeref);
+            assert_eq!(
+                sorted_primitive_operations(&operations, sort, false)[0].kind,
+                PrimitiveOperationKind::ArcClone
+            );
+            assert_eq!(
+                sorted_primitive_operations(&operations, sort, true)[0].kind,
+                PrimitiveOperationKind::ArcDeref
+            );
         }
 
         let hotspot = |allocations, allocated_bytes, live_allocations, live_bytes| AllocationHotspot {
@@ -3835,8 +1859,8 @@ mod tests {
             AllocationSort::LiveAllocations,
             AllocationSort::LiveBytes,
         ] {
-            assert_eq!(allocations.sorted_hotspots(sort, false)[0].allocations, 1);
-            assert_eq!(allocations.sorted_hotspots(sort, true)[0].allocations, 2);
+            assert_eq!(sorted_allocation_hotspots(&allocations, sort, false)[0].allocations, 1);
+            assert_eq!(sorted_allocation_hotspots(&allocations, sort, true)[0].allocations, 2);
         }
         assert_eq!((average_bytes(&hotspot(0, 10, 0, 0)), average_bytes(&hotspot(4, 10, 0, 0))), (0, 2));
     }
@@ -3852,24 +1876,14 @@ mod tests {
             application_stack: vec!["app".into()],
             complete_stack: vec!["internal".into(), "app".into()],
         };
-        let primitive = PrimitiveHotspot {
-            count: 1,
-            application_stack: Vec::new(),
-            complete_stack: vec!["internal".into()],
-        };
-        let object = ThreadObject {
-            object_id: 1,
-            selected_events: 2,
-            related_events: 3,
-            selected_stacks: ThreadStackSet::One(ThreadStack {
-                count: 1,
-                frames: Arc::new(ThreadFrames {
-                    application: vec!["selected".into()],
-                    complete: vec!["selected-all".into()],
-                }),
-            }),
-            related_stacks: ThreadStackSet::Empty,
-        };
+        let primitive = PrimitiveHotspot::new(1, Vec::new(), vec!["internal".into()]);
+        let object = ThreadObject::new(
+            1,
+            2,
+            3,
+            vec![ThreadStack::new(1, vec!["selected".into()], vec!["selected-all".into()])],
+            Vec::new(),
+        );
 
         assert_eq!(
             (
@@ -3914,19 +1928,19 @@ mod tests {
 
     #[test]
     fn median_handles_skewed_odd_samples() {
-        assert_eq!(median_nanos(&mut [100, 1, 2]), Some(2));
+        assert_eq!(median(&mut ds([100, 1, 2])), Some(d(2)));
     }
 
     #[test]
     fn median_rounds_even_samples_down() {
-        assert_eq!(median_nanos(&mut [100, 4, 1, 3]), Some(3));
+        assert_eq!(median(&mut ds([100, 4, 1, 3])), Some(d(3)));
     }
 
     #[test]
     fn median_distinguishes_absent_and_zero_samples() {
         assert_eq!(
-            [median_nanos(&mut []), median_nanos(&mut [0]), median_nanos(&mut [0, 0])],
-            [None, Some(0), Some(0)]
+            [median(&mut []), median(&mut ds([0])), median(&mut ds([0, 0]))],
+            [None, Some(d(0)), Some(d(0))]
         );
     }
 
@@ -3934,12 +1948,12 @@ mod tests {
     fn median_handles_maximum_samples_without_overflow() {
         assert_eq!(
             [
-                median_nanos(&mut [u64::MAX]),
-                median_nanos(&mut [u64::MAX, u64::MAX]),
-                median_nanos(&mut [u64::MAX, u64::MAX - 1]),
-                median_nanos(&mut [u64::MAX, 0]),
+                median(&mut ds([u64::MAX])),
+                median(&mut ds([u64::MAX, u64::MAX])),
+                median(&mut ds([u64::MAX, u64::MAX - 1])),
+                median(&mut ds([u64::MAX, 0])),
             ],
-            [Some(u64::MAX), Some(u64::MAX), Some(u64::MAX - 1), Some(u64::MAX / 2)]
+            [Some(d(u64::MAX)), Some(d(u64::MAX)), Some(d(u64::MAX - 1)), Some(d(u64::MAX / 2)),]
         );
     }
 
@@ -3947,19 +1961,19 @@ mod tests {
     fn runtime_execution_metrics_handle_absent_zero_and_populated_samples() {
         let mut empty = ExecutionMetrics::default();
         let mut zero = ExecutionMetrics {
-            poll_samples: vec![0],
+            poll_samples: vec![d(0)],
             ..ExecutionMetrics::default()
         };
         let mut populated = ExecutionMetrics {
-            poll_samples: vec![3, 100, 5],
+            poll_samples: ds([3, 100, 5]).into(),
             ..ExecutionMetrics::default()
         };
         for metrics in [&mut empty, &mut zero, &mut populated] {
             metrics.finish(None);
         }
         assert_eq!(
-            [empty, zero, populated].map(|metrics| (metrics.poll_count, metrics.median_poll_nanos, metrics.max_poll_nanos)),
-            [(0, None, None), (1, Some(0), Some(0)), (3, Some(5), Some(100))]
+            [empty, zero, populated].map(|metrics| (metrics.poll_count, metrics.median_poll, metrics.maximum_poll)),
+            [(0, None, None), (1, Some(d(0)), Some(d(0))), (3, Some(d(5)), Some(d(100)))]
         );
     }
 
@@ -4051,7 +2065,7 @@ mod tests {
     fn allocation_snapshot_without_callers_and_unmatched_deallocation_is_empty() {
         let mut snapshot = crate::allocator_view::Snapshot::new();
         assert_eq!(
-            AllocationSnapshot::from_snapshot(&snapshot),
+            AllocationSnapshot::from_source(&snapshot),
             AllocationSnapshot {
                 records: Vec::new(),
                 thread_count: 0,
@@ -4072,7 +2086,7 @@ mod tests {
             events: vec![event],
             thread_names: Vec::new(),
         }));
-        assert!(AllocationSnapshot::from_snapshot(&snapshot).hotspots.is_empty());
+        assert!(AllocationSnapshot::from_source(&snapshot).hotspots.is_empty());
     }
 
     #[test]
@@ -4517,7 +2531,7 @@ mod tests {
             ],
             thread_names: Vec::new(),
         }));
-        let allocations = AllocationSnapshot::from_snapshot(&snapshot);
+        let allocations = AllocationSnapshot::from_source(&snapshot);
         assert_eq!(
             allocations
                 .hotspots
@@ -4582,9 +2596,13 @@ mod tests {
             column: None,
         }));
 
-        let mut actual = AllocationSnapshot::from_snapshot(&snapshot);
+        let mut actual = AllocationSnapshot::from_source(&snapshot);
         assert_eq!(
-            actual.records.iter().map(|record| record.operation).collect::<Vec<_>>(),
+            actual
+                .records
+                .iter()
+                .map(seismograph_model::allocations::AllocationRecord::operation)
+                .collect::<Vec<_>>(),
             ["alloc", "alloc", "free", "alloc"]
         );
         actual.records.clear();
@@ -4684,25 +2702,25 @@ mod tests {
                         events: 1,
                         objects: 1,
                         threads: 1,
-                        hotspots: vec![PrimitiveHotspot {
-                            count: 1,
-                            application_stack: vec!["app::clone_shared (app.rs:20)".into()],
-                            complete_stack: vec!["app::clone_shared (app.rs:20)".into()],
-                        }],
+                        hotspots: vec![PrimitiveHotspot::new(
+                            1,
+                            vec!["app::clone_shared (app.rs:20)".into()],
+                            vec!["app::clone_shared (app.rs:20)".into()],
+                        )],
                     },
                     PrimitiveOperation {
                         kind: PrimitiveOperationKind::ArcDeref,
                         events: 2,
                         objects: 1,
                         threads: 2,
-                        hotspots: vec![PrimitiveHotspot {
-                            count: 2,
-                            application_stack: vec!["app::read_shared (app.rs:10)".into()],
-                            complete_stack: vec![
+                        hotspots: vec![PrimitiveHotspot::new(
+                            2,
+                            vec!["app::read_shared (app.rs:10)".into()],
+                            vec![
                                 "performables::arc::Arc::deref (mod.rs:708)".into(),
                                 "app::read_shared (app.rs:10)".into(),
                             ],
-                        }],
+                        )],
                     },
                     PrimitiveOperation {
                         kind: PrimitiveOperationKind::ArcDrop,
@@ -4769,8 +2787,7 @@ mod tests {
         assert_eq!(snapshot.groups.len(), 1);
         assert_eq!(snapshot.groups[0].kind, PrimitiveKind::Mutex);
         assert_eq!(
-            snapshot.groups[0]
-                .sorted_operations(PrimitiveSort::Events, true)
+            sorted_primitive_operations(&snapshot.groups[0], PrimitiveSort::Events, true)
                 .iter()
                 .map(|operation| operation.kind)
                 .collect::<Vec<_>>(),
@@ -4850,7 +2867,7 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        assert_eq!(prepared.threads, snapshot);
+        assert_eq!(prepared.model.thread_summary(), &snapshot);
         let interactions = snapshot.threads[0]
             .operations
             .iter()
@@ -4965,13 +2982,14 @@ mod tests {
         assert_eq!(
             (
                 runtime
-                    .primitives
+                    .model
+                    .primitives()
                     .groups
                     .iter()
                     .flat_map(|group| &group.operations)
                     .map(|operation| operation.events)
                     .sum::<u64>(),
-                runtime.threads.threads.len(),
+                runtime.model.thread_summary().threads.len(),
             ),
             (1, 1)
         );
@@ -5042,8 +3060,8 @@ mod tests {
             ],
         };
 
-        let io = IoMonitorSnapshot::from_events(&events);
-        let cache = CacheMonitorSnapshot::from_events(&events);
+        let io = IoSnapshot::from_events(&events);
+        let cache = CacheSnapshot::from_events(&events);
 
         assert_eq!(
             (
@@ -5058,7 +3076,7 @@ mod tests {
                         resource.writes,
                         resource.completed_bytes,
                         resource.errors,
-                        resource.operations[0].duration_nanos,
+                        resource.operations[0].duration,
                     ))
                     .collect::<Vec<_>>(),
                 cache.total_events,
@@ -5074,7 +3092,7 @@ mod tests {
                 10,
                 5,
                 1,
-                vec![(1, 1, 0, 80, 0, Some(20)), (2, 0, 1, 0, 1, Some(20))],
+                vec![(1, 1, 0, 80, 0, Some(d(20))), (2, 0, 1, 0, 1, Some(d(20)))],
                 10,
                 4,
                 1,
@@ -5150,12 +3168,12 @@ mod tests {
                 (
                     Some(1),
                     vec![
-                        (10, vec![0, 2], 0, "Running"),
+                        (10, vec![d(0), d(2)], 0, "Running"),
                         (11, vec![], 0, "Running"),
-                        (12, vec![0], 0, "Running")
+                        (12, vec![d(0)], 0, "Running")
                     ]
                 ),
-                (Some(2), vec![(10, vec![0, 2], 0, "Running")]),
+                (Some(2), vec![(10, vec![d(0), d(2)], 0, "Running")]),
             ]
         );
     }
@@ -5206,16 +3224,32 @@ mod tests {
                 .map(|worker| (
                     worker.worker_id,
                     worker.scheduling_time.samples,
-                    worker.scheduling_time.mean_nanos(),
-                    worker.scheduling_time.max_nanos,
+                    worker.scheduling_time.mean(),
+                    worker.scheduling_time.maximum,
                     worker.ready_time.samples,
-                    worker.ready_time.mean_nanos(),
-                    worker.ready_time.max_nanos,
+                    worker.ready_time.mean(),
+                    worker.ready_time.maximum,
                 ))
                 .collect::<Vec<_>>(),
             [
-                (Some(1), 2, Some(5), Some(10), 2, Some(5), Some(10)),
-                (Some(2), 1, Some(5), Some(5), 1, Some(5), Some(5))
+                (
+                    Some(1),
+                    2,
+                    Some(std::time::Duration::from_nanos(5)),
+                    Some(std::time::Duration::from_nanos(10)),
+                    2,
+                    Some(std::time::Duration::from_nanos(5)),
+                    Some(std::time::Duration::from_nanos(10)),
+                ),
+                (
+                    Some(2),
+                    1,
+                    Some(std::time::Duration::from_nanos(5)),
+                    Some(std::time::Duration::from_nanos(5)),
+                    1,
+                    Some(std::time::Duration::from_nanos(5)),
+                    Some(std::time::Duration::from_nanos(5)),
+                )
             ]
         );
         let group = snapshot
@@ -5223,13 +3257,13 @@ mod tests {
             .iter()
             .find(|group| group.worker_id == Some(1))
             .unwrap();
-        assert_eq!(group.ready_samples, [10, 0]);
-        assert_eq!(group.ready_time.mean_nanos(), Some(5));
-        assert_eq!(group.ready_time.max_nanos, Some(10));
+        assert_eq!(group.ready_samples, ds([10, 0]));
+        assert_eq!(group.ready_time.mean(), Some(std::time::Duration::from_nanos(5)));
+        assert_eq!(group.ready_time.maximum, Some(std::time::Duration::from_nanos(10)));
         let worker = &snapshot.workers[1];
         let migrated = worker.tasks.iter().find(|task| task.task_id == 10).unwrap();
-        assert_eq!(migrated.metrics.ready_samples.as_ref(), [10, 5]);
-        assert_eq!(migrated.metrics.wake_samples.as_ref(), [30]);
+        assert_eq!(migrated.metrics.ready_samples.as_ref(), ds([10, 5]));
+        assert_eq!(migrated.metrics.wake_samples.as_ref(), ds([30]));
         let unknown = worker.tasks.iter().find(|task| task.task_id == 12).unwrap();
         assert!(unknown.metrics.ready_samples.is_empty());
     }
@@ -5344,16 +3378,16 @@ mod tests {
                 .iter()
                 .map(|task| (
                     task.task_id,
-                    task.metrics.median_poll_nanos,
+                    task.metrics.median_poll,
                     task.metrics.poll_count,
-                    task.metrics.max_poll_nanos,
+                    task.metrics.maximum_poll,
                 ))
                 .collect::<Vec<_>>(),
             vec![
-                (10, Some(3), 3, Some(5)),
+                (10, Some(d(3)), 3, Some(d(5))),
                 (11, None, 0, None),
-                (12, Some(0), 1, Some(0)),
-                (13, Some(0), 1, Some(0)),
+                (12, Some(d(0)), 1, Some(d(0))),
+                (13, Some(d(0)), 1, Some(d(0))),
             ]
         );
     }
@@ -5411,16 +3445,27 @@ mod tests {
             (
                 worker.worker_id,
                 worker.metrics.poll_count,
-                worker.metrics.median_poll_nanos,
-                worker.metrics.max_poll_nanos,
+                worker.metrics.median_poll,
+                worker.metrics.maximum_poll,
                 worker.observed_tasks,
                 task.task_id,
                 task.type_descriptor_id,
                 task.metrics.poll_count,
-                task.metrics.median_poll_nanos,
-                task.metrics.max_poll_nanos,
+                task.metrics.median_poll,
+                task.metrics.maximum_poll,
             ),
-            (Some(2), 2, Some(300), Some(400), 1, 10, Some(42), 2, Some(300), Some(400))
+            (
+                Some(2),
+                2,
+                Some(d(300)),
+                Some(d(400)),
+                1,
+                10,
+                Some(42),
+                2,
+                Some(d(300)),
+                Some(d(400)),
+            )
         );
         assert_eq!(
             (
@@ -5431,7 +3476,7 @@ mod tests {
             ),
             (
                 &[Interval { start: 100, end: 300 }, Interval { start: 500, end: 900 }][..],
-                &[30, 80][..],
+                &ds([30, 80])[..],
                 None,
                 None
             )
@@ -5493,11 +3538,14 @@ mod tests {
                         group.body_size_bytes,
                         group.outcomes.tasks,
                         group.polls,
-                        group.poll_time.total_nanos,
+                        group.poll_time.total,
                     )
                 })
                 .collect::<Vec<_>>(),
-            [(1, Some(2), Some(42), Some(8), 1, 1, 30), (1, Some(3), Some(42), Some(8), 1, 1, 50),]
+            [
+                (1, Some(2), Some(42), Some(8), 1, 1, std::time::Duration::from_nanos(30)),
+                (1, Some(3), Some(42), Some(8), 1, 1, std::time::Duration::from_nanos(50)),
+            ]
         );
         assert_eq!(
             snapshot.blocking_groups,
@@ -5517,16 +3565,16 @@ mod tests {
                 executions: 2,
                 queue_time: DurationSummary {
                     samples: 2,
-                    total_nanos: 180,
-                    max_nanos: Some(100),
+                    total: std::time::Duration::from_nanos(180),
+                    maximum: Some(std::time::Duration::from_nanos(100)),
                 },
                 execution_time: DurationSummary {
                     samples: 2,
-                    total_nanos: 250,
-                    max_nanos: Some(200),
+                    total: std::time::Duration::from_nanos(250),
+                    maximum: Some(std::time::Duration::from_nanos(200)),
                 },
-                queue_samples: vec![80, 100],
-                execution_samples: vec![200, 50],
+                queue_samples: ds([80, 100]).into(),
+                execution_samples: ds([200, 50]).into(),
             }]
         );
         assert_eq!(snapshot.unclassified_tasks, 1);
@@ -5600,11 +3648,11 @@ mod tests {
         );
 
         let worker = &snapshot.workers[0];
-        assert_eq!(worker.scheduling_time.mean_nanos(), Some(40));
-        assert_eq!(worker.scheduling_samples, [40]);
-        assert_eq!(worker.tasks[0].metrics.ready_samples.as_ref(), &[40]);
-        assert_eq!(worker.tasks[0].metrics.poll_executions[0].scheduling_delay_nanos, Some(40));
-        assert_eq!(snapshot.asynchronous_groups[0].ready_samples, [40]);
+        assert_eq!(worker.scheduling_time.mean(), Some(std::time::Duration::from_nanos(40)));
+        assert_eq!(worker.scheduling_samples, ds([40]));
+        assert_eq!(worker.tasks[0].metrics.ready_samples.as_ref(), &ds([40]));
+        assert_eq!(worker.tasks[0].metrics.poll_executions[0].scheduling_delay, Some(d(40)));
+        assert_eq!(snapshot.asynchronous_groups[0].ready_samples, ds([40]));
     }
 
     #[test]
@@ -5653,16 +3701,16 @@ mod tests {
                         worker.observed_tasks,
                         worker.metrics.poll_count,
                         task.metrics.poll_count,
-                        task.metrics.median_poll_nanos,
-                        task.metrics.max_poll_nanos,
+                        task.metrics.median_poll,
+                        task.metrics.maximum_poll,
                         task.worker_ids.clone(),
                     )
                 })
                 .collect::<Vec<_>>(),
             [
-                (1, Some(1), 1, 1, 1, Some(20), Some(20), vec![1, 2]),
-                (1, Some(2), 1, 1, 1, Some(80), Some(80), vec![1, 2]),
-                (2, Some(1), 1, 1, 1, Some(10), Some(10), vec![1]),
+                (1, Some(1), 1, 1, 1, Some(d(20)), Some(d(20)), vec![1, 2]),
+                (1, Some(2), 1, 1, 1, Some(d(80)), Some(d(80)), vec![1, 2]),
+                (2, Some(1), 1, 1, 1, Some(d(10)), Some(d(10)), vec![1]),
             ]
         );
     }

@@ -7,8 +7,8 @@ use std::sync::Arc;
 use seismograph::recorder::event::Address;
 use seismograph_rallocator::callers::AddressLookup;
 
-use super::super::data::{AllocationStackFilter, ThreadOperationKind, hotspot_stack, primitive_stack};
-use super::super::filter::symbol_path;
+use crate::operation::ThreadOperationKind;
+use crate::stack::{AllocationStackFilter, hotspot_stack, primitive_stack, symbol_path};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Frames {

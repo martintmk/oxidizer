@@ -11,6 +11,12 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::symbols;
 use ratatui::text::{Line, Span, Text};
 use ratatui::widgets::{Axis, Block, Borders, Chart, Clear, Dataset, Gauge, GraphType, List, ListItem, ListState, Paragraph, Tabs, Wrap};
+use seismograph_model::allocations::{AllocationHotspot, AllocationSnapshot};
+use seismograph_model::cache::{CacheSnapshot, cache_event_label};
+use seismograph_model::io::IoSnapshot;
+use seismograph_model::primitives::PrimitiveSnapshot;
+use seismograph_model::stack::AllocationStackFilter;
+use seismograph_model::thread_summary::ThreadSnapshot;
 use seismograph_protocol::message::{RecorderStatistics, RecordingConfiguration, RecordingPolicy};
 use seismograph_protocol::monitor::MonitorDescriptor;
 
@@ -23,13 +29,12 @@ use super::app::{
     ThreadFocus, ThreadListSort, ThreadObjectSort, ThreadOperationSort, ThreadParticipantSort, ThreadViewState, format_sampling_percentage,
     recording_policy_label,
 };
-use super::data::{
-    AllocationHotspot, AllocationSnapshot, AllocationSort, AllocationStackFilter, CapturedSnapshot, PrimitiveSnapshot, PrimitiveSort,
-    ThreadSnapshot, cache_event_label,
-};
+use super::data::{AllocationSort, CapturedSnapshot, PrimitiveSort, sorted_primitive_operations};
 #[cfg(test)]
 use super::data::{MemorySnapshot, MemoryTier};
-use super::formatting::{format_bytes, format_count, format_runtime_duration};
+#[cfg(test)]
+use super::formatting::format_runtime_duration;
+use super::formatting::{format_bytes, format_count, format_model_duration};
 use super::live_activity::LiveActivity;
 use super::mouse::{ListTarget, MouseRows};
 use super::table_ui;
@@ -359,7 +364,7 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
             frame,
             &view.panels.rows,
             [panels[0], panels[1]],
-            view.snapshot.and_then(|capture| capture.allocations.as_ref()),
+            view.snapshot.and_then(|capture| capture.model.allocations()),
             view.snapshot_error,
             view.allocation_view,
         ),
@@ -368,7 +373,7 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
                 frame,
                 &view.panels.rows,
                 [panels[0], panels[1], panels[2], panels[3]],
-                view.snapshot.map(|snapshot| &snapshot.primitives),
+                view.snapshot.map(|snapshot| snapshot.model.primitives()),
                 view.snapshot_error,
                 view.primitive_view,
             );
@@ -377,13 +382,13 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
             frame,
             &view.panels.rows,
             [panels[0], panels[1], panels[2], panels[3], panels[4]],
-            view.snapshot.map(|snapshot| &snapshot.threads),
+            view.snapshot.map(|snapshot| snapshot.model.thread_summary()),
             view.snapshot_error,
             view.thread_view,
         ),
         MonitorTab::Runtime => {
             let areas = view.panels.arrange_runtime(content).areas;
-            let runtime = view.snapshot.map(|snapshot| &snapshot.runtime);
+            let runtime = view.snapshot.map(|snapshot| snapshot.model.runtime());
             runtime_ui::draw(
                 frame,
                 &view.panels.rows,
@@ -407,14 +412,14 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
             }
         }
         MonitorTab::RuntimeTask => {
-            let runtime = view.snapshot.map(|snapshot| &snapshot.runtime);
+            let runtime = view.snapshot.map(|snapshot| snapshot.model.runtime());
             if view.runtime_view.detail_mode == super::app::RuntimeDetailMode::Group && view.runtime_view.group_selected_explicitly {
                 runtime_group_ui::draw_statistics(frame, content, runtime, view.snapshot_error, view.runtime_view);
                 return;
             }
             let Some(task) = view
                 .snapshot
-                .and_then(|snapshot| super::app::selected_runtime_task(&snapshot.runtime, &view.runtime_view))
+                .and_then(|snapshot| super::app::selected_runtime_task(snapshot.model.runtime(), &view.runtime_view))
             else {
                 draw_empty_panel_with_message(
                     frame,
@@ -438,7 +443,7 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
                 &view.panels.rows,
                 [areas[4], areas[5], areas[6], areas[7]],
                 Some(task),
-                view.snapshot.map(|snapshot| &snapshot.task_events),
+                view.snapshot.map(|snapshot| snapshot.model.task_events()),
                 view.runtime_view,
             );
         }
@@ -446,7 +451,7 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
             frame,
             &view.panels.rows,
             [panels[0], panels[1]],
-            view.snapshot.map(|snapshot| &snapshot.io),
+            view.snapshot.map(|snapshot| snapshot.model.io()),
             view.snapshot_error,
             view.io_view,
         ),
@@ -454,7 +459,7 @@ fn draw_connected(frame: &mut ratatui::Frame<'_>, area: ratatui::layout::Rect, v
             frame,
             &view.panels.rows,
             [panels[0], panels[1]],
-            view.snapshot.map(|snapshot| &snapshot.cache),
+            view.snapshot.map(|snapshot| snapshot.model.cache()),
             view.snapshot_error,
             view.cache_view,
         ),
@@ -497,9 +502,9 @@ fn draw_snapshot_info(frame: &mut ratatui::Frame<'_>, area: Rect, view: &Connect
                     "Source events",
                     format!(
                         "{} accepted · {} overwritten · {} threads",
-                        format_count(snapshot.primitives.total_events),
-                        format_count(snapshot.primitives.lost_events),
-                        snapshot.threads.threads.len(),
+                        format_count(snapshot.model.primitives().total_events),
+                        format_count(snapshot.model.primitives().lost_events),
+                        snapshot.model.thread_summary().threads.len(),
                     ),
                 ));
                 if let Some(error) = &snapshot.heap_error {
@@ -530,7 +535,7 @@ fn draw_io(
     frame: &mut ratatui::Frame<'_>,
     mouse_rows: &MouseRows,
     [resources_area, operations_area]: [Rect; 2],
-    io: Option<&super::data::IoMonitorSnapshot>,
+    io: Option<&IoSnapshot>,
     unavailable: Option<&str>,
     view: IoViewState,
 ) {
@@ -644,12 +649,6 @@ fn draw_io(
 
     let mut operations = resource.map_or_else(Vec::new, |resource| resource.operations.iter().collect::<Vec<_>>());
     operations.sort_unstable_by(|left, right| {
-        let optional = |left: Option<u64>, right: Option<u64>| match (left, right) {
-            (Some(left), Some(right)) => left.cmp(&right),
-            (Some(_), None) => std::cmp::Ordering::Greater,
-            (None, Some(_)) => std::cmp::Ordering::Less,
-            (None, None) => std::cmp::Ordering::Equal,
-        };
         let ordering = match view.operation_sort {
             IoOperationSort::Operation => left.operation_id.cmp(&right.operation_id),
             IoOperationSort::Type => left.kind.label().cmp(right.kind.label()),
@@ -657,7 +656,12 @@ fn draw_io(
             IoOperationSort::Thread => left.thread_id.cmp(&right.thread_id),
             IoOperationSort::Requested => left.requested_bytes.cmp(&right.requested_bytes),
             IoOperationSort::Completed => left.completed_bytes.cmp(&right.completed_bytes),
-            IoOperationSort::Duration => optional(left.duration_nanos, right.duration_nanos),
+            IoOperationSort::Duration => match (left.duration, right.duration) {
+                (Some(left), Some(right)) => left.cmp(&right),
+                (Some(_), None) => std::cmp::Ordering::Greater,
+                (None, Some(_)) => std::cmp::Ordering::Less,
+                (None, None) => std::cmp::Ordering::Equal,
+            },
         };
         table_ui::directed(ordering, view.operation_descending)
     });
@@ -695,7 +699,7 @@ fn draw_io(
                         operation.thread_id,
                         format_bytes(operation.requested_bytes),
                         format_bytes(operation.completed_bytes),
-                        operation.duration_nanos.map_or_else(|| "-".into(), format_runtime_duration),
+                        operation.duration.map_or_else(|| "-".into(), format_model_duration),
                     )),
                     row_is_selected(first_operation, index, operation_selected),
                     view.focus == IoFocus::Operations,
@@ -747,7 +751,7 @@ fn draw_cache(
     frame: &mut ratatui::Frame<'_>,
     mouse_rows: &MouseRows,
     [tiers_area, operations_area]: [Rect; 2],
-    cache: Option<&super::data::CacheMonitorSnapshot>,
+    cache: Option<&CacheSnapshot>,
     unavailable: Option<&str>,
     view: CacheViewState,
 ) {
@@ -1007,7 +1011,7 @@ fn draw_allocations(
         draw_allocation_records(frame, mouse_rows, [hotspots_area, stack_area], allocations, view);
         return;
     }
-    let hotspots = allocations.sorted_hotspots(view.sort, view.descending);
+    let hotspots = super::data::sorted_allocation_hotspots(allocations, view.sort, view.descending);
     let selected = view.selected.min(hotspots.len().saturating_sub(1));
     let visible_hotspots = usize::from(hotspots_area.height.saturating_sub(3));
     let first_hotspot = selected.saturating_sub(visible_hotspots.saturating_sub(1));
@@ -1290,7 +1294,7 @@ fn draw_info(
             metric_line("Retained events", format_count(statistics.retained_events)),
             metric_line("Overwritten events", format_count(statistics.lost_events)),
         ]);
-    } else if let Some(allocations) = view.snapshot.and_then(|capture| capture.allocations.as_ref()) {
+    } else if let Some(allocations) = view.snapshot.and_then(|capture| capture.model.allocations()) {
         lines.push(info_heading("Captured statistics"));
         lines.extend([
             metric_line("Captured threads", format_count(allocations.thread_count)),
@@ -1378,7 +1382,7 @@ fn draw_primitives(
     let groups = sorted_primitive_groups(primitives, view);
     draw_primitive_types(frame, mouse_rows, types_area, primitives, &groups, view);
     let group = groups.get(view.primitive_selected.min(groups.len().saturating_sub(1))).copied();
-    let operations = group.map(|group| group.sorted_operations(view.sort, view.descending));
+    let operations = group.map(|group| sorted_primitive_operations(group, view.sort, view.descending));
     draw_primitive_operations(frame, mouse_rows, operations_area, operations.as_deref(), view);
     let operation = operations
         .as_ref()
@@ -1393,7 +1397,10 @@ fn draw_primitives(
     draw_primitive_stack(frame, stack_area, hotspot, view);
 }
 
-fn sorted_primitive_groups(primitives: &PrimitiveSnapshot, view: PrimitiveViewState) -> Vec<&super::data::PrimitiveGroup> {
+fn sorted_primitive_groups(
+    primitives: &PrimitiveSnapshot,
+    view: PrimitiveViewState,
+) -> Vec<&seismograph_model::primitives::PrimitiveGroup> {
     let mut groups = primitives.groups.iter().collect::<Vec<_>>();
     groups.sort_unstable_by(|left, right| {
         let ordering = match view.type_sort {
@@ -1413,7 +1420,7 @@ fn draw_primitive_types(
     mouse_rows: &MouseRows,
     area: Rect,
     primitives: &PrimitiveSnapshot,
-    groups: &[&super::data::PrimitiveGroup],
+    groups: &[&seismograph_model::primitives::PrimitiveGroup],
     view: PrimitiveViewState,
 ) {
     const TYPE_WIDTH: usize = 19;
@@ -1481,7 +1488,7 @@ fn draw_primitive_operations(
     frame: &mut ratatui::Frame<'_>,
     mouse_rows: &MouseRows,
     area: Rect,
-    operations: Option<&[&super::data::PrimitiveOperation]>,
+    operations: Option<&[&seismograph_model::primitives::PrimitiveOperation]>,
     view: PrimitiveViewState,
 ) {
     const OPERATION_WIDTH: usize = 28;
@@ -1549,7 +1556,10 @@ fn draw_primitive_operations(
     }
 }
 
-fn sorted_primitive_hotspots(operation: &super::data::PrimitiveOperation, view: PrimitiveViewState) -> Vec<&super::data::PrimitiveHotspot> {
+fn sorted_primitive_hotspots(
+    operation: &seismograph_model::primitives::PrimitiveOperation,
+    view: PrimitiveViewState,
+) -> Vec<&seismograph_model::primitives::PrimitiveHotspot> {
     let mut hotspots = operation.hotspots.iter().collect::<Vec<_>>();
     hotspots.sort_unstable_by(|left, right| {
         let ordering = match view.hotspot_sort {
@@ -1566,7 +1576,7 @@ fn draw_primitive_hotspots(
     frame: &mut ratatui::Frame<'_>,
     mouse_rows: &MouseRows,
     area: Rect,
-    hotspots: Option<&[&super::data::PrimitiveHotspot]>,
+    hotspots: Option<&[&seismograph_model::primitives::PrimitiveHotspot]>,
     view: PrimitiveViewState,
 ) {
     let visible = usize::from(area.height.saturating_sub(3));
@@ -1613,7 +1623,7 @@ fn draw_primitive_hotspots(
 fn draw_primitive_stack(
     frame: &mut ratatui::Frame<'_>,
     area: Rect,
-    hotspot: Option<&super::data::PrimitiveHotspot>,
+    hotspot: Option<&seismograph_model::primitives::PrimitiveHotspot>,
     view: PrimitiveViewState,
 ) {
     let Some(hotspot) = hotspot else {
@@ -1694,7 +1704,7 @@ fn draw_threads(
     draw_thread_stack(frame, stack_area, object, view);
 }
 
-fn sorted_threads(threads: &ThreadSnapshot, view: ThreadViewState) -> Vec<&super::data::ThreadSummary> {
+fn sorted_threads(threads: &ThreadSnapshot, view: ThreadViewState) -> Vec<&seismograph_model::thread_summary::ThreadSummary> {
     let mut sorted = threads.threads.iter().collect::<Vec<_>>();
     sorted.sort_unstable_by(|left, right| {
         let ordering = match view.thread_sort {
@@ -1709,7 +1719,10 @@ fn sorted_threads(threads: &ThreadSnapshot, view: ThreadViewState) -> Vec<&super
     sorted
 }
 
-fn sorted_thread_operations(thread: &super::data::ThreadSummary, view: ThreadViewState) -> Vec<&super::data::ThreadOperation> {
+fn sorted_thread_operations(
+    thread: &seismograph_model::thread_summary::ThreadSummary,
+    view: ThreadViewState,
+) -> Vec<&seismograph_model::thread_summary::ThreadOperation> {
     let mut sorted = thread.operations.iter().collect::<Vec<_>>();
     sorted.sort_unstable_by(|left, right| {
         let ordering = match view.operation_sort {
@@ -1724,7 +1737,10 @@ fn sorted_thread_operations(thread: &super::data::ThreadSummary, view: ThreadVie
     sorted
 }
 
-fn sorted_thread_participants(operation: &super::data::ThreadOperation, view: ThreadViewState) -> Vec<&super::data::ThreadParticipant> {
+fn sorted_thread_participants(
+    operation: &seismograph_model::thread_summary::ThreadOperation,
+    view: ThreadViewState,
+) -> Vec<&seismograph_model::thread_summary::ThreadParticipant> {
     let mut sorted = operation.participants.iter().collect::<Vec<_>>();
     sorted.sort_unstable_by(|left, right| {
         let ordering = match view.participant_sort {
@@ -1739,7 +1755,10 @@ fn sorted_thread_participants(operation: &super::data::ThreadOperation, view: Th
     sorted
 }
 
-fn sorted_thread_objects(participant: &super::data::ThreadParticipant, view: ThreadViewState) -> Vec<&super::data::ThreadObject> {
+fn sorted_thread_objects(
+    participant: &seismograph_model::thread_summary::ThreadParticipant,
+    view: ThreadViewState,
+) -> Vec<&seismograph_model::thread_summary::ThreadObject> {
     let mut sorted = participant.objects.iter().collect::<Vec<_>>();
     sorted.sort_unstable_by(|left, right| {
         let ordering = match view.object_sort {
@@ -1759,7 +1778,7 @@ fn draw_thread_list(
     mouse_rows: &MouseRows,
     area: Rect,
     snapshot: &ThreadSnapshot,
-    threads: &[&super::data::ThreadSummary],
+    threads: &[&seismograph_model::thread_summary::ThreadSummary],
     view: ThreadViewState,
 ) {
     let selected = view.thread_selected.min(threads.len().saturating_sub(1));
@@ -1822,7 +1841,7 @@ fn draw_thread_operations(
     frame: &mut ratatui::Frame<'_>,
     mouse_rows: &MouseRows,
     area: Rect,
-    operations: Option<&[&super::data::ThreadOperation]>,
+    operations: Option<&[&seismograph_model::thread_summary::ThreadOperation]>,
     view: ThreadViewState,
 ) {
     let selected = operations.map_or(0, |operations| view.operation_selected.min(operations.len().saturating_sub(1)));
@@ -1832,7 +1851,7 @@ fn draw_thread_operations(
         area,
         1,
         first,
-        operations.map_or(0, <[&super::data::ThreadOperation]>::len),
+        operations.map_or(0, <[&seismograph_model::thread_summary::ThreadOperation]>::len),
         ListTarget::ThreadOperations,
     );
     let heading = |label: &str, sort| table_ui::sort_heading(label, view.operation_sort == sort, view.operation_descending);
@@ -1890,8 +1909,8 @@ fn draw_thread_participants(
     frame: &mut ratatui::Frame<'_>,
     mouse_rows: &MouseRows,
     area: Rect,
-    operation: Option<&super::data::ThreadOperation>,
-    participants: Option<&[&super::data::ThreadParticipant]>,
+    operation: Option<&seismograph_model::thread_summary::ThreadOperation>,
+    participants: Option<&[&seismograph_model::thread_summary::ThreadParticipant]>,
     selected_thread_id: Option<u64>,
     view: ThreadViewState,
 ) {
@@ -1976,8 +1995,8 @@ fn draw_thread_objects(
     frame: &mut ratatui::Frame<'_>,
     mouse_rows: &MouseRows,
     area: Rect,
-    participant: Option<&super::data::ThreadParticipant>,
-    objects: Option<&[&super::data::ThreadObject]>,
+    participant: Option<&seismograph_model::thread_summary::ThreadParticipant>,
+    objects: Option<&[&seismograph_model::thread_summary::ThreadObject]>,
     view: ThreadViewState,
 ) {
     if participant.is_none() {
@@ -2033,7 +2052,12 @@ fn draw_thread_objects(
     );
 }
 
-fn draw_thread_stack(frame: &mut ratatui::Frame<'_>, area: Rect, object: Option<&super::data::ThreadObject>, view: ThreadViewState) {
+fn draw_thread_stack(
+    frame: &mut ratatui::Frame<'_>,
+    area: Rect,
+    object: Option<&seismograph_model::thread_summary::ThreadObject>,
+    view: ThreadViewState,
+) {
     let Some(object) = object else {
         draw_empty_panel(frame, area, " Stack Trace ");
         return;
@@ -2057,7 +2081,7 @@ fn draw_thread_stack(frame: &mut ratatui::Frame<'_>, area: Rect, object: Option<
 fn append_thread_stack(
     lines: &mut Vec<Line<'static>>,
     label: &'static str,
-    stack: Option<&super::data::ThreadStack>,
+    stack: Option<&seismograph_model::thread_summary::ThreadStack>,
     filter: AllocationStackFilter,
 ) {
     let Some(stack) = stack else {
@@ -2991,18 +3015,12 @@ mod tests {
         let runtime = super::super::data::RuntimeSnapshot::from_events(&decoded, &addresses, None);
 
         Box::new(CapturedSnapshot {
+            model: runtime.model.with_allocations(Some(AllocationSnapshot::from_source(&allocator))),
             native: Some(std::sync::Arc::new(crate::native_view::fixture::snapshot())),
             mimalloc: None,
             memory: Some(MemorySnapshot::from_snapshot(&allocator)),
-            allocations: Some(AllocationSnapshot::from_snapshot(&allocator)),
             heap_error: None,
-            primitives: runtime.primitives,
-            runtime: runtime.runtime,
-            task_events: runtime.task_events,
-            io: runtime.io,
-            cache: runtime.cache,
             hotspots: std::sync::OnceLock::new(),
-            threads: runtime.threads,
             captured_at: Some(SystemTime::UNIX_EPOCH),
             captured_instant: Some(Instant::now()),
             filter_index: None,
@@ -3616,7 +3634,7 @@ mod tests {
     fn allocation_event_mode_without_records_shows_missing_evidence() {
         use crossterm::event::KeyCode;
         let mut snapshot = representative_capture();
-        snapshot.allocations.as_mut().unwrap().records.clear();
+        snapshot.model.allocations_mut().unwrap().records.clear();
         let mut app = App::offline("empty-allocation-events.seismograph".into());
         app.screen = Screen::Offline {
             path: "empty-allocation-events.seismograph".into(),
@@ -3634,8 +3652,8 @@ mod tests {
         use crossterm::event::KeyCode;
         let snapshot = representative_capture();
         let selected = snapshot
-            .allocations
-            .as_ref()
+            .model
+            .allocations()
             .unwrap()
             .records
             .iter()
@@ -3768,10 +3786,10 @@ mod tests {
     #[test]
     fn offline_info_reports_event_loss_and_missing_heap_data() {
         let mut capture = representative_capture();
-        capture.primitives.total_events = 12;
-        capture.primitives.lost_events = 3;
+        capture.model.primitives_mut().total_events = 12;
+        capture.model.primitives_mut().lost_events = 3;
         capture.heap_error = Some("allocator source was not recorded".into());
-        let threads = capture.threads.threads.len();
+        let threads = capture.model.thread_summary().threads.len();
         let mut app = App::offline("runtime-only.seismograph".into());
         app.finish_offline_load(capture);
         let output = render(&app);
@@ -3939,7 +3957,7 @@ mod tests {
                 frame,
                 &app.panels.rows,
                 [areas[0], areas[1]],
-                capture.allocations.as_ref(),
+                capture.model.allocations(),
                 None,
                 app.allocation_view,
             );
@@ -4436,7 +4454,7 @@ mod tests {
         assert!(render(&app).contains("Waiting for the first"));
 
         let mut capture = representative_capture();
-        capture.allocations.as_mut().unwrap().hotspots.clear();
+        capture.model.allocations_mut().unwrap().hotspots.clear();
         app.screen = Screen::Connected {
             descriptor: descriptor(),
             recording: RecordingConfiguration::default(),
@@ -4446,7 +4464,7 @@ mod tests {
         assert!(render(&app).contains("No allocation stacks captured"));
 
         let capture = representative_capture();
-        let allocations = capture.allocations.as_ref().unwrap();
+        let allocations = capture.model.allocations().unwrap();
         app.allocation_view.selected = allocations
             .hotspots
             .iter()
@@ -4462,7 +4480,7 @@ mod tests {
         assert!(render(&app).contains("Backtraces were not captured"));
 
         let mut capture = representative_capture();
-        capture.primitives.groups.clear();
+        capture.model.primitives_mut().groups.clear();
         app.screen = Screen::Connected {
             descriptor: descriptor(),
             recording: RecordingConfiguration::default(),
@@ -4471,16 +4489,17 @@ mod tests {
         };
         assert!(render(&app).contains("Stack Trace"));
 
-        let capture = representative_capture();
+        let mut capture = representative_capture();
         let operation = capture
-            .primitives
+            .model
+            .primitives_mut()
             .groups
             .iter()
-            .find(|group| group.kind == super::super::data::PrimitiveKind::Arc)
+            .find(|group| group.kind == seismograph_model::primitives::PrimitiveKind::Arc)
             .unwrap()
             .operations
             .iter()
-            .find(|operation| operation.kind == super::super::data::PrimitiveOperationKind::ArcDrop)
+            .find(|operation| operation.kind == seismograph_model::primitives::PrimitiveOperationKind::ArcDrop)
             .unwrap();
         let mut primitive_view = App::new().primitive_view;
         primitive_view.stack_filter = AllocationStackFilter::All;
@@ -4492,7 +4511,7 @@ mod tests {
         );
 
         let mut capture = representative_capture();
-        capture.threads.threads[0].operations.clear();
+        capture.model.thread_summary_mut().threads[0].operations.clear();
         app.screen = Screen::Connected {
             descriptor: descriptor(),
             recording: RecordingConfiguration::default(),
@@ -4502,7 +4521,7 @@ mod tests {
         assert!(render(&app).contains("Related Threads"));
 
         let mut capture = representative_capture();
-        let operation = &mut capture.threads.threads[0].operations[0];
+        let operation = &mut capture.model.thread_summary_mut().threads[0].operations[0];
         operation.participants.clear();
         app.screen = Screen::Connected {
             descriptor: descriptor(),
@@ -4513,7 +4532,7 @@ mod tests {
         assert!(render(&app).contains("No related retained thread activity"));
 
         let mut capture = representative_capture();
-        let participant = &mut capture.threads.threads[0]
+        let participant = &mut capture.model.thread_summary_mut().threads[0]
             .operations
             .iter_mut()
             .find(|operation| !operation.participants.is_empty())
@@ -4530,13 +4549,14 @@ mod tests {
 
         let capture = representative_capture();
         let empty_stack = capture
-            .threads
+            .model
+            .thread_summary()
             .threads
             .iter()
             .flat_map(|thread| &thread.operations)
             .flat_map(|operation| &operation.participants)
             .flat_map(|participant| &participant.objects)
-            .filter_map(super::super::data::ThreadObject::selected_stack)
+            .filter_map(seismograph_model::thread_summary::ThreadObject::selected_stack)
             .find(|stack| stack.stack(AllocationStackFilter::All).is_empty())
             .unwrap();
         let mut stack_lines = Vec::new();
@@ -4545,7 +4565,7 @@ mod tests {
         assert!(stack_lines.len() >= 4);
 
         let mut capture = representative_capture();
-        capture.io.resources[0].operations.clear();
+        capture.model.io_mut().resources[0].operations.clear();
         app.screen = Screen::Connected {
             descriptor: descriptor(),
             recording: RecordingConfiguration::default(),
@@ -4555,9 +4575,9 @@ mod tests {
         assert!(render(&app).contains("No retained I/O operations"));
 
         let mut capture = representative_capture();
-        capture.cache.tiers[0].hits = 0;
-        capture.cache.tiers[0].misses = 0;
-        capture.cache.tiers[0].errors = 0;
+        capture.model.cache_mut().tiers[0].hits = 0;
+        capture.model.cache_mut().tiers[0].misses = 0;
+        capture.model.cache_mut().tiers[0].errors = 0;
         app.screen = Screen::Connected {
             descriptor: descriptor(),
             recording: RecordingConfiguration::default(),
@@ -4616,18 +4636,18 @@ mod tests {
             (true, true, true, true)
         );
 
-        let operation = super::super::data::ThreadOperation {
-            kind: super::super::data::ThreadOperationKind::MutexAccess,
+        let operation = seismograph_model::thread_summary::ThreadOperation {
+            kind: seismograph_model::operation::ThreadOperationKind::MutexAccess,
             events: 1,
             objects: 0,
             participants: vec![
-                super::super::data::ThreadParticipant {
+                seismograph_model::thread_summary::ThreadParticipant {
                     thread_id: 7,
                     name: "worker".into(),
                     events: 1,
                     objects: Vec::new(),
                 },
-                super::super::data::ThreadParticipant {
+                seismograph_model::thread_summary::ThreadParticipant {
                     thread_id: 8,
                     name: "background-runtime-worker".into(),
                     events: 1,
