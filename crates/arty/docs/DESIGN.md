@@ -34,6 +34,11 @@ belongs to one operating-system thread. An external thread has no worker in
 its context. A blocking worker stores its pool identity. An async worker stores
 its scheduler, hook lists, and I/O driver host.
 
+Destructor-free thread-local cells store lifecycle sentinels only. The executor
+uses one to prevent overlapping or incompatible registrations. Arty uses one to
+identify a worker after `ThreadContext` destruction starts. Normal task
+submission, wake routing, I/O, and executor cycles do not read these sentinels.
+
 An ordinary spawn reads the context once. If the task stays on the calling
 worker, the scheduler registers it directly with that worker's task set.
 For a queued task, the caller's context supplies reusable factory storage on
