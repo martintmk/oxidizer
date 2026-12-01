@@ -13,7 +13,7 @@ use seismograph_runtime::TaskIdentity;
 use crate::core::ThreadAware;
 use crate::runtime::Error;
 use crate::runtime::dispatch::DispatcherClient;
-use crate::runtime::worker::asynchronous::LocalWorker;
+use crate::runtime::worker::SubmissionOrigin;
 use crate::task::{Context, JoinHandle};
 
 type BoxedFutureFactory<'a, R> = Box<dyn (FnOnce(Context) -> LocalBoxFuture<'a, R>) + 'a + Send>;
@@ -123,28 +123,31 @@ impl RuntimeScheduler {
         F: Future<Output = R> + 'a,
         R: Send + 'static,
     {
-        if crate::runtime::worker::WorkerMarker::is_current() {
-            return Err(Error::block_on_from_worker());
-        }
-        // Validate the ambient executor before any caller-borrowing work is submitted.
-        drop(futures::executor::enter().map_err(Error::new)?);
-        let (completion, destroyed) = channel::unbounded();
-        let _join = ScopedJoin(destroyed);
-        let storage = ScopedStorage {
-            inner: future_factory,
-            completion,
-        };
-        let factory: BoxedFutureFactory<'a, R> = Box::new(move |cx| storage.into_future(cx).boxed_local());
-        // SAFETY: ScopedJoin cannot return or unwind until the borrowing factory/future
-        // is destroyed. The final sender is dropped after those fields, including on
-        // cancellation or panic. Receiving the result alone is not a destruction guarantee.
-        let factory = unsafe { std::mem::transmute::<BoxedFutureFactory<'a, R>, BoxedFutureFactory<'static, R>>(factory) };
-        let options = crate::task::preparation::SpawnOptions::new(
-            self.dispatcher.monitoring(),
-            TaskIdentity::from_location(Location::caller()),
-            || crate::task::preparation::SpawnOptions::context(size_of::<F>(), None),
-        );
-        let task = self.dispatcher.spawn(factory, options);
+        let location = Location::caller();
+        let (task, _join) = SubmissionOrigin::with_current(|origin| {
+            if origin.is_worker() {
+                return Err(Error::block_on_from_worker());
+            }
+            // Validate the ambient executor before any caller-borrowing work is submitted.
+            drop(futures::executor::enter().map_err(Error::new)?);
+            let (completion, destroyed) = channel::unbounded();
+            let join = ScopedJoin(destroyed);
+            let storage = ScopedStorage {
+                inner: future_factory,
+                completion,
+            };
+            let factory: BoxedFutureFactory<'a, R> = Box::new(move |cx| storage.into_future(cx).boxed_local());
+            // SAFETY: ScopedJoin cannot return or unwind until the borrowing factory/future
+            // is destroyed. The final sender is dropped after those fields, including on
+            // cancellation or panic. Receiving the result alone is not a destruction guarantee.
+            let factory = unsafe { std::mem::transmute::<BoxedFutureFactory<'a, R>, BoxedFutureFactory<'static, R>>(factory) };
+            let options = crate::task::preparation::SpawnOptions::new(
+                self.dispatcher.monitoring(),
+                TaskIdentity::from_location(location),
+                || crate::task::preparation::SpawnOptions::context(size_of::<F>(), None),
+            );
+            Ok((self.dispatcher.spawn(origin, factory, options), join))
+        })?;
         futures::executor::block_on(task).map_err(Error::new)
     }
 
@@ -201,19 +204,20 @@ impl RuntimeScheduler {
         F: Future<Output = R> + 'static,
         R: Send + 'static,
     {
-        let options = crate::task::preparation::SpawnOptions::new(
-            self.dispatcher.monitoring(),
-            TaskIdentity::from_location(Location::caller()),
-            || crate::task::preparation::SpawnOptions::context(size_of::<F>(), LocalWorker::current_task()),
-        );
-        self.dispatcher.spawn(
-            move |cx| {
-                let mut data = data;
-                data.relocate(None, cx.thread());
-                future_factory(cx, data)
-            },
-            options,
-        )
+        let identity = TaskIdentity::from_location(Location::caller());
+        SubmissionOrigin::with_current(|origin| {
+            self.dispatcher.spawn(
+                origin,
+                move |cx| {
+                    let mut data = data;
+                    data.relocate(None, cx.thread());
+                    future_factory(cx, data)
+                },
+                crate::task::preparation::SpawnOptions::new(self.dispatcher.monitoring(), identity, || {
+                    crate::task::preparation::SpawnOptions::context(size_of::<F>(), origin.task())
+                }),
+            )
+        })
     }
 
     /// Runs a function on a thread from a blocking pool.

@@ -14,8 +14,10 @@ mod signal;
 mod thread;
 mod worker;
 
-pub(crate) use command::{CommandReceiver, CommandSender, QueuedFactory, QueuedIoAccess, SpawnCommand, SystemCommand, command_channel};
-pub(crate) use local_worker::LocalWorker;
+pub(crate) use command::{
+    CommandReceiver, CommandSender, IoAccess, QueuedFactory, QueuedIoAccess, SpawnCommand, SystemCommand, command_channel,
+};
+pub(crate) use local_worker::{LocalWorker, SchedulerContext};
 pub(crate) use signal::Signal;
 pub(crate) use thread::{StartOptions, start};
 pub(crate) use worker::{Worker, WorkerSignal};

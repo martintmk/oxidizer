@@ -210,7 +210,7 @@ where
     }
 
     fn abort(self: Pin<&Self>, cause: ShutdownCause, shared: &ExecutorShared) {
-        let recorded_poll = self.wake_signal.get().is_some_and(WakeSignal::retire);
+        let recorded_poll = self.wake_signal.get().is_some_and(|signal| signal.retire_on_owner(shared));
 
         // SAFETY: The `Task` is single-threaded and we only ever create temporary references
         // to `payload` that do not escape `Task` methods, so we know there cannot be a conflicting
@@ -280,7 +280,7 @@ where
                     monitoring_poll,
                     Some(seismograph_runtime::TaskOutcome::Completed),
                 );
-                _ = wake_signal.retire();
+                _ = wake_signal.retire_on_owner(shared);
                 Self::finish_succeeded(payload_slot, result);
                 task::Poll::Ready(())
             }
@@ -314,7 +314,7 @@ where
     ) -> task::Poll<()> {
         let payload = payload_slot.as_mut().expect("a polled task retains its payload");
         let result_target = payload.result_target.take().expect("a polled task retains its result target");
-        _ = wake_signal.retire();
+        _ = wake_signal.retire_on_owner(shared);
         // SAFETY: The future remains pinned with its task and is destroyed in place.
         if let Err(disposal) = unsafe { Pin::new_unchecked(&mut payload.future) }.destroy_pinned() {
             discard_task_panic_payload(disposal);
@@ -631,7 +631,7 @@ mod tests {
         pub(super) static UNHANDLED_TASK_PANICS: Cell<usize> = const { Cell::new(0) };
     }
 
-    fn initialized_task<R: 'static>(pool: &MultiPool, future: impl Future<Output = R> + 'static) -> TaskHandle {
+    fn initialized_task<R: 'static>(shared: &ExecutorShared, pool: &MultiPool, future: impl Future<Output = R> + 'static) -> TaskHandle {
         let handle = TaskHandle::new(allocate_task(
             pool,
             TaskIdentity::from_location(std::panic::Location::caller()),
@@ -640,8 +640,7 @@ mod tests {
             Unmonitored,
             TestCompletion,
         ));
-        let (shared, _remote_wakes) = crate::WakeShared::new(Waker::noop().clone(), std::thread::current().id());
-        let signal = WakeSignal::new(shared, handle.as_ptr());
+        let signal = WakeSignal::new(shared.wake().clone(), handle.as_ptr());
         // SAFETY: The handle owns the task on its creating thread.
         unsafe { handle.as_task() }.initialize(signal);
         handle
@@ -650,12 +649,11 @@ mod tests {
     #[test]
     fn abort_is_idempotent_after_the_payload_is_cleared() {
         let pool = MultiPool::new();
-        let handle = initialized_task(&pool, std::future::pending::<()>());
+        let shared = ExecutorShared::new::<crate::TestContext>(Waker::noop().clone(), crate::PanicPolicy::IGNORE, None);
+        let handle = initialized_task(&shared, &pool, std::future::pending::<()>());
         // SAFETY: The handle owns the task on its creating thread.
         let task = unsafe { handle.as_task() };
 
-        let shared =
-            ExecutorShared::new_with_monitoring(Waker::noop().clone(), std::thread::current().id(), crate::PanicPolicy::IGNORE, None);
         task.abort(ShutdownCause::default(), &shared);
         task.abort(ShutdownCause::default(), &shared);
 
@@ -666,9 +664,8 @@ mod tests {
     #[test]
     fn polling_after_completion_panics() {
         let pool = MultiPool::new();
-        let handle = initialized_task(&pool, std::future::ready(()));
-        let shared =
-            ExecutorShared::new_with_monitoring(Waker::noop().clone(), std::thread::current().id(), crate::PanicPolicy::IGNORE, None);
+        let shared = ExecutorShared::new::<crate::TestContext>(Waker::noop().clone(), crate::PanicPolicy::IGNORE, None);
+        let handle = initialized_task(&shared, &pool, std::future::ready(()));
         // SAFETY: The handle owns the task on its creating thread.
         let task = unsafe { handle.as_task() };
 
@@ -706,8 +703,7 @@ mod tests {
         );
         let task = handle.as_ref();
 
-        let shared =
-            ExecutorShared::new_with_monitoring(Waker::noop().clone(), std::thread::current().id(), crate::PanicPolicy::IGNORE, None);
+        let shared = ExecutorShared::new::<crate::TestContext>(Waker::noop().clone(), crate::PanicPolicy::IGNORE, None);
         task.abort(ShutdownCause::default(), &shared);
         drop(handle);
 

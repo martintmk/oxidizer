@@ -15,6 +15,8 @@ use thread_aware::ThreadAware;
 use crate::runtime::dispatch::{DispatcherCore, WorkerIndex};
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::Shutdown;
+use crate::runtime::worker::SubmissionOrigin;
+use crate::runtime::worker::asynchronous::IoAccess;
 use crate::runtime::worker::blocking::Worker;
 use crate::runtime::{Error, Workers};
 use crate::task::Context;
@@ -79,6 +81,7 @@ impl DispatcherClient {
     /// Submits to a previously resolved worker without discarding destination affinity.
     pub(crate) fn spawn_on_worker<FF, F>(
         &self,
+        origin: &SubmissionOrigin<'_>,
         worker_index: WorkerIndex,
         future_factory: FF,
         identity: TaskIdentity,
@@ -88,26 +91,27 @@ impl DispatcherClient {
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        let options = SpawnOptions::new(self.monitoring(), identity, || {
-            SpawnOptions::context(
-                std::mem::size_of::<F>(),
-                crate::runtime::worker::asynchronous::LocalWorker::current_task(),
-            )
-        });
-        self.core.spawn_on_worker(worker_index, future_factory, options)
+        let options = self.spawn_options(origin, identity, std::mem::size_of::<F>());
+        self.core.spawn_on_worker(origin, worker_index, future_factory, options)
     }
 
-    pub(crate) fn spawn<FF, F>(&self, future_factory: FF, options: SpawnOptions) -> JoinHandle<F::Output>
+    pub(crate) fn spawn<FF, F>(
+        &self,
+        origin: &SubmissionOrigin<'_>,
+        future_factory: FF,
+        options: SpawnOptions,
+    ) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        self.core.spawn(future_factory, options)
+        self.core.spawn(origin, future_factory, options)
     }
 
     pub(crate) fn spawn_relocating<FF, F>(
         &self,
+        origin: &SubmissionOrigin<'_>,
         source: &thread_aware::Thread,
         future_factory: FF,
         identity: TaskIdentity,
@@ -117,12 +121,13 @@ impl DispatcherClient {
         F: Future + 'static,
         F::Output: ThreadAware + 'static,
     {
-        let options = self.spawn_options(identity, std::mem::size_of::<F>());
-        self.core.spawn_relocating(source, future_factory, options)
+        let options = self.spawn_options(origin, identity, std::mem::size_of::<F>());
+        self.core.spawn_relocating(origin, source, future_factory, options)
     }
 
     pub(crate) fn spawn_at_worker_relocating<FF, F>(
         &self,
+        origin: &SubmissionOrigin<'_>,
         worker_index: WorkerIndex,
         future_factory: FF,
         identity: TaskIdentity,
@@ -132,17 +137,18 @@ impl DispatcherClient {
         F: Future + 'static,
         F::Output: ThreadAware + 'static,
     {
-        let options = self.spawn_options(identity, std::mem::size_of::<F>());
-        self.core.spawn_at_worker_relocating(worker_index, future_factory, options)
+        let options = self.spawn_options(origin, identity, std::mem::size_of::<F>());
+        self.core.spawn_at_worker_relocating(origin, worker_index, future_factory, options)
     }
 
-    fn spawn_options(&self, identity: TaskIdentity, future_size: usize) -> SpawnOptions {
+    fn spawn_options(&self, origin: &SubmissionOrigin<'_>, identity: TaskIdentity, future_size: usize) -> SpawnOptions {
+        let parent = origin.task();
         SpawnOptions::new(self.monitoring(), identity, || {
-            SpawnOptions::context(future_size, crate::runtime::worker::asynchronous::LocalWorker::current_task())
+            SpawnOptions::context(future_size, parent)
         })
     }
 
-    pub(crate) fn access_io(&self, worker_index: WorkerIndex, access: Box<dyn FnOnce(&Context) + Send>) -> Result<(), Error> {
+    pub(crate) fn access_io(&self, worker_index: WorkerIndex, access: IoAccess) -> Result<(), Error> {
         self.core.access_io(worker_index, access)
     }
 
@@ -439,13 +445,17 @@ mod tests {
         ));
         let identity = TaskIdentity::from_location(std::panic::Location::caller());
 
-        drop(client.spawn_relocating(&threads[0], |_| async {}, identity));
+        SubmissionOrigin::with_current(|origin| {
+            drop(client.spawn_relocating(origin, &threads[0], |_| async {}, identity));
+        });
         let first_received = first_rx.spawn_receiver().try_recv().is_ok();
         let second_received = second_rx.spawn_receiver().try_recv().is_ok();
         assert_ne!(first_received, second_received);
 
         let worker_index = client.worker_index(threads[1].id()).unwrap();
-        drop(client.spawn_at_worker_relocating(worker_index, |_| async {}, identity));
+        SubmissionOrigin::with_current(|origin| {
+            drop(client.spawn_at_worker_relocating(origin, worker_index, |_| async {}, identity));
+        });
         second_rx.spawn_receiver().try_recv().unwrap();
         seismograph::recorder(seismograph::recorder::Configuration::default());
     }

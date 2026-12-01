@@ -1,52 +1,51 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-use std::cell::RefCell;
-
 use performables::arc::Arc;
 
-use crate::runtime::worker;
-use crate::runtime::worker::blocking::PoolIdentity;
+use crate::runtime::worker::{AttachedWorker, ThreadContext};
 
-thread_local! {
-    static CURRENT: RefCell<Option<LocalWorker>> = const { RefCell::new(None) };
-}
-
-/// Blocking pool identity attached to each pool thread.
+/// Blocking worker identity and monitoring state attached to each pool thread.
 #[derive(Debug)]
 pub(crate) struct LocalWorker {
-    pool: PoolIdentity,
+    pool: super::PoolIdentity,
     monitoring: seismograph_runtime::blocking::Worker,
 }
 
 impl LocalWorker {
-    pub(crate) fn install(pool: PoolIdentity, monitoring: seismograph_runtime::blocking::Worker) {
-        worker::WorkerMarker::attach();
-        CURRENT.with_borrow_mut(|current| {
-            assert!(current.is_none(), "a blocking local worker is already attached to this thread");
-            *current = Some(Self { pool, monitoring });
-        });
+    pub(crate) fn new(pool: super::PoolIdentity, monitoring: seismograph_runtime::blocking::Worker) -> Self {
+        Self { pool, monitoring }
+    }
+
+    pub(crate) fn monitoring(&self) -> &seismograph_runtime::blocking::Worker {
+        &self.monitoring
+    }
+
+    pub(crate) fn install(pool: super::PoolIdentity, monitoring: seismograph_runtime::blocking::Worker) {
+        attach(pool, monitoring);
     }
 
     pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::blocking::Worker>) -> R) -> R {
-        let mut run = Some(run);
-        CURRENT
-            .try_with(|current| {
-                let current = current.borrow();
-                run.take().expect("the local-worker callback is invoked exactly once")(current.as_ref().map(|current| &current.monitoring))
-            })
-            .unwrap_or_else(|_| run.take().expect("the local-worker callback is invoked exactly once")(None))
+        with_monitoring(run)
     }
 
-    fn owns_pool(&self, pool: &PoolIdentity) -> bool {
-        Arc::ptr_eq(&self.pool, pool)
+    pub(crate) fn is_current_pool(pool: &super::PoolIdentity) -> bool {
+        is_current_pool(pool)
     }
+}
 
-    pub(crate) fn is_current_pool(pool: &PoolIdentity) -> bool {
-        CURRENT
-            .try_with(|current| current.borrow().as_ref().is_some_and(|current| current.owns_pool(pool)))
-            .unwrap_or(false)
-    }
+pub(crate) fn attach(pool: super::PoolIdentity, monitoring: seismograph_runtime::blocking::Worker) {
+    ThreadContext::attach(AttachedWorker::Blocking(LocalWorker::new(pool, monitoring)));
+}
+
+pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::blocking::Worker>) -> R) -> R {
+    ThreadContext::with(|ctx| run(ctx.and_then(ThreadContext::blocking_worker).map(LocalWorker::monitoring)))
+}
+
+pub(crate) fn is_current_pool(pool: &super::PoolIdentity) -> bool {
+    ThreadContext::with(
+        |ctx| matches!(ctx.and_then(ThreadContext::blocking_worker), Some(current) if Arc::ptr_eq(&current.pool, pool)),
+    )
 }
 
 #[cfg(test)]
@@ -59,7 +58,7 @@ mod tests {
 
     impl Drop for TeardownProbe {
         fn drop(&mut self) {
-            self.0.send(LocalWorker::with_monitoring(|worker| worker.is_none())).unwrap();
+            self.0.send(with_monitoring(|worker| worker.is_none())).unwrap();
         }
     }
 
@@ -72,7 +71,7 @@ mod tests {
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             PROBE.set(Some(TeardownProbe(sender)));
-            CURRENT.with(|_| {});
+            ThreadContext::with(|_| {});
         })
         .join()
         .unwrap();

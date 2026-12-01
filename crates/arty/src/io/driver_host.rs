@@ -48,36 +48,30 @@ impl RuntimeDriverHost {
         LocalWorker::uninstall_driver_host()
     }
 
-    pub(crate) fn has_primary_current() -> bool {
-        LocalWorker::with_driver_host(|current| current.host.has_primary())
+    pub(crate) fn has_primary(&self) -> bool {
+        self.host.has_primary()
     }
 
-    pub(crate) fn try_context_current<C>(runtime: &IoRuntime, thread: &Thread, options: &C::ContextOptions) -> Option<Result<C, Error>>
+    pub(crate) fn matches(&self, runtime: &IoRuntime, thread: &Thread) -> bool {
+        self.runtime == *runtime && self.thread == *thread
+    }
+
+    pub(crate) fn context<C>(&self, local: &LocalWorker, options: &C::ContextOptions) -> Result<C, Error>
     where
         C: IoContext,
         C::ContextOptions: Clone,
     {
-        Self::with_current(runtime, thread, |host| {
-            let context = host
-                .host
-                .context::<C>(options.clone())
-                .map_err(|error| fail_runtime(&host.dispatcher, error))?;
-            runtime_error(&host.dispatcher).map_or(Ok(context), Err)
-        })
+        let context = self
+            .host
+            .context::<C>(options.clone())
+            .map_err(|error| fail_runtime(&self.dispatcher, local, error))?;
+        runtime_error(&self.dispatcher).map_or(Ok(context), Err)
     }
 
-    fn with_current<R>(runtime: &IoRuntime, thread: &Thread, f: impl FnOnce(&Self) -> R) -> Option<R> {
-        LocalWorker::try_with_driver_host(|current| (current.runtime == *runtime && current.thread == *thread).then(|| f(current)))
-            .flatten()
-    }
-
-    pub(crate) fn execute_cycle_current(max_wait: Duration) -> Result<(), Error> {
-        LocalWorker::with_driver_host(|current| {
-            current
-                .host
-                .execute_cycle(max_wait)
-                .map_err(|error| fail_runtime(&current.dispatcher, error))
-        })
+    pub(crate) fn execute_cycle(&self, local: &LocalWorker, max_wait: Duration) -> Result<(), Error> {
+        self.host
+            .execute_cycle(max_wait)
+            .map_err(|error| fail_runtime(&self.dispatcher, local, error))
     }
 }
 
@@ -87,13 +81,13 @@ impl RuntimeDriverHost {
 mod tests {
     use std::error::Error as _;
 
-    use arty_executor::Executor;
     use arty_io_core::{Cycle, Driver, DriverError, DriverOptions};
     use thread_aware::{ThreadAware, ThreadBuilder};
     use tick::runtime::InactiveClock;
 
     use super::*;
     use crate::io::Io;
+    use crate::runtime::worker::WorkerExecutor;
     use crate::task::Context;
 
     #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,7 +137,7 @@ mod tests {
 
     struct InstalledHost {
         installed: bool,
-        executor: Option<Executor>,
+        executor: Option<WorkerExecutor>,
     }
 
     impl Drop for InstalledHost {
@@ -169,7 +163,7 @@ mod tests {
         let io = Io::new(runtime.clone(), dispatcher.clone(), thread.clone());
         let (clock, _clock_driver) = InactiveClock::new_isolated().activate(Waker::noop().clone());
         let context = Context::new(dispatcher.clone(), clock, io, thread.clone());
-        let executor = Executor::builder().thread(thread.clone()).build();
+        let executor = WorkerExecutor::builder().build();
         let (driver_host, _driver_waker) = RuntimeDriverHost::new(&runtime, dispatcher, &thread, Waker::noop().clone());
         LocalWorker::install(monitoring, context, executor.tasks(), executor.shutdown(), driver_host, Vec::new());
         (
@@ -186,57 +180,53 @@ mod tests {
     fn current_host_requires_matching_runtime_and_thread() {
         let (runtime, thread, _host) = host();
 
-        assert!(RuntimeDriverHost::with_current(&runtime, &thread, |_| ()).is_some());
+        assert!(LocalWorker::try_with_driver_host(|host| host.matches(&runtime, &thread)).unwrap());
 
         let other_runtime = IoRuntime::new(observed::Sink::noop());
-        assert!(RuntimeDriverHost::with_current(&other_runtime, &thread, |_| ()).is_none());
+        assert!(!LocalWorker::try_with_driver_host(|host| host.matches(&other_runtime, &thread)).unwrap());
 
         let other_thread = ThreadBuilder::default().build(std::thread::current().id());
-        assert!(RuntimeDriverHost::with_current(&runtime, &other_thread, |_| ()).is_none());
+        assert!(!LocalWorker::try_with_driver_host(|host| host.matches(&runtime, &other_thread)).unwrap());
     }
 
     #[test]
     fn uninstall_removes_current_host() {
-        let (runtime, thread, mut host) = host();
+        let (_, _, mut host) = host();
 
         let uninstalled = RuntimeDriverHost::uninstall();
         host.installed = false;
 
-        assert!(RuntimeDriverHost::with_current(&runtime, &thread, |_| ()).is_none());
+        assert!(LocalWorker::try_with_driver_host(|_| ()).is_none());
         drop(uninstalled);
     }
 
     #[test]
     fn current_context_is_returned_from_the_matching_host() {
-        let (runtime, thread, _host) = host();
-
-        let context = RuntimeDriverHost::try_context_current::<TestContext>(&runtime, &thread, &false)
-            .unwrap()
-            .unwrap();
+        let (_, _, _host) = host();
+        let context = LocalWorker::with_attached(|local| local.driver_host().unwrap().context::<TestContext>(local, &false)).unwrap();
 
         assert_eq!(context, TestContext { fail_cycle: false });
     }
 
     #[test]
     fn primary_driver_state_changes_after_context_initialization() {
-        let (runtime, thread, _host) = host();
-        let before_initialization = RuntimeDriverHost::has_primary_current();
-
-        RuntimeDriverHost::try_context_current::<TestContext>(&runtime, &thread, &false)
-            .unwrap()
-            .unwrap();
-
-        assert_eq!((before_initialization, RuntimeDriverHost::has_primary_current()), (false, true));
+        let (_, _, _host) = host();
+        LocalWorker::with_attached(|local| {
+            let host = local.driver_host().unwrap();
+            let before = host.has_primary();
+            host.context::<TestContext>(local, &false).unwrap();
+            assert_eq!((before, host.has_primary()), (false, true));
+        });
     }
 
     #[test]
     fn driver_cycle_failures_are_returned() {
-        let (runtime, thread, _host) = host();
-        RuntimeDriverHost::try_context_current::<TestContext>(&runtime, &thread, &true)
-            .unwrap()
-            .unwrap();
-
-        let error = RuntimeDriverHost::execute_cycle_current(Duration::ZERO).unwrap_err();
+        let (_, _, _host) = host();
+        let error = LocalWorker::with_attached(|local| {
+            let host = local.driver_host().unwrap();
+            host.context::<TestContext>(local, &true).unwrap();
+            host.execute_cycle(local, Duration::ZERO).unwrap_err()
+        });
 
         assert_eq!(error.source().unwrap().to_string(), "cycle failed");
     }

@@ -8,6 +8,8 @@ use seismograph_runtime::TaskIdentity;
 use thread_aware::{Thread, ThreadAware};
 
 use crate::runtime::dispatch::{DispatcherClient, WorkerIndex};
+use crate::runtime::worker::SubmissionOrigin;
+#[cfg(test)]
 use crate::runtime::worker::asynchronous;
 use crate::runtime::worker::blocking::Worker;
 use crate::task::Context;
@@ -141,29 +143,15 @@ impl Scheduler {
         F: Future<Output = R> + 'static,
         R: Send + 'static,
     {
-        if let Some(join_handle) = JoinHandle::try_from_shutdown(self.dispatcher.shutdown()) {
-            return join_handle;
-        }
         let identity = TaskIdentity::from_location(Location::caller());
-        let future_factory = match self.spawn_on_current_worker(future_factory, identity) {
-            Ok(join_handle) => return join_handle,
-            Err(future_factory) => future_factory,
-        };
-        self.dispatcher.spawn_on_worker(self.binding.worker_index, future_factory, identity)
-    }
-
-    fn spawn_on_current_worker<FF, F>(&self, future_factory: FF, identity: TaskIdentity) -> Result<JoinHandle<F::Output>, FF>
-    where
-        FF: FnOnce(Context) -> F + Send + 'static,
-        F: Future + 'static,
-        F::Output: Send + 'static,
-    {
-        asynchronous::LocalWorker::with_scheduler(|current| {
-            let Some(current) = current else {
-                return Err(future_factory);
+        SubmissionOrigin::with_current(|origin| {
+            let Some(current) = origin.scheduler().filter(|current| current.thread() == &self.binding.thread) else {
+                return self
+                    .dispatcher
+                    .spawn_on_worker(origin, self.binding.worker_index, future_factory, identity);
             };
-            if current.thread() != &self.binding.thread {
-                return Err(future_factory);
+            if let Some(join_handle) = JoinHandle::try_from_shutdown(self.dispatcher.shutdown()) {
+                return join_handle;
             }
             let options = crate::task::preparation::SpawnOptions::new(self.dispatcher.monitoring(), identity, || {
                 crate::task::preparation::SpawnOptions::context(std::mem::size_of::<F>(), current.tasks().current())
@@ -172,7 +160,7 @@ impl Scheduler {
             if !current.tasks().is_executing() {
                 self.dispatcher.wake_worker(self.binding.worker_index);
             }
-            Ok(handle)
+            handle
         })
     }
 
@@ -226,15 +214,18 @@ impl Scheduler {
         R: ThreadAware + 'static,
     {
         let source = self.binding.thread.clone();
-        self.dispatcher.spawn_relocating(
-            &self.binding.thread,
-            move |cx| {
-                let mut data = data;
-                data.relocate(Some(&source), cx.thread());
-                f(data)
-            },
-            TaskIdentity::from_location(Location::caller()),
-        )
+        SubmissionOrigin::with_current(|origin| {
+            self.dispatcher.spawn_relocating(
+                origin,
+                &self.binding.thread,
+                move |cx| {
+                    let mut data = data;
+                    data.relocate(Some(&source), cx.thread());
+                    f(data)
+                },
+                TaskIdentity::from_location(Location::caller()),
+            )
+        })
     }
 
     /// Submits a task to `destination` and relocates its data there.
@@ -309,15 +300,18 @@ impl Scheduler {
             return JoinHandle::invalid_destination();
         };
         let source = self.binding.thread.clone();
-        self.dispatcher.spawn_at_worker_relocating(
-            worker_index,
-            move |cx| {
-                let mut data = data;
-                data.relocate(Some(&source), cx.thread());
-                f(data)
-            },
-            TaskIdentity::from_location(Location::caller()),
-        )
+        SubmissionOrigin::with_current(|origin| {
+            self.dispatcher.spawn_at_worker_relocating(
+                origin,
+                worker_index,
+                move |cx| {
+                    let mut data = data;
+                    data.relocate(Some(&source), cx.thread());
+                    f(data)
+                },
+                TaskIdentity::from_location(Location::caller()),
+            )
+        })
     }
 
     /// Runs a function on a thread from a blocking pool.

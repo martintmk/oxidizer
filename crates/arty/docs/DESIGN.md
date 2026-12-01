@@ -27,6 +27,31 @@ Keeping tasks on separate workers controls where they run.
 It does not protect one worker's data from another worker.
 Workers can share application data.
 
+## Thread context
+
+Arty and its executor use one thread-local `ThreadContext`. A thread-local value
+belongs to one operating-system thread. An external thread has no worker in
+its context. A blocking worker stores its pool identity. An async worker stores
+its scheduler, hook lists, and I/O driver host.
+
+An ordinary spawn reads the context once. If the task stays on the calling
+worker, the scheduler registers it directly with that worker's task set.
+For a queued task, the caller's context supplies reusable factory storage on
+the first submission. External threads use the same storage. If thread
+teardown already destroyed the context, submission uses a temporary pool.
+
+The submitting task supplies the parent identity, even across runtimes.
+Only a worker of the destination runtime supplies worker-local spawn hooks.
+Other callers use that runtime's worker-neutral hooks. A callback can register
+a hook or start another task without changing the hook list already in use.
+The destination worker supplies the monitoring context when it registers the task.
+
+Shutdown removes the scheduler and its hooks before task cancellation. The
+worker keeps its I/O host until after the executor stops. Arty removes each
+service from the context before it drops that service. A separate worker mark
+survives thread-local destruction so a worker cannot wait for itself during
+teardown. If an external thread loses its context, it remains an external thread.
+
 ## Choosing workers and updating state
 
 `RuntimeScheduler` lets the runtime choose a worker for new tasks.

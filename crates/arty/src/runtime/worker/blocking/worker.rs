@@ -16,7 +16,7 @@ use crate::runtime::config::RuntimeName;
 use crate::runtime::monitoring::BlockingJob;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::runtime::worker::blocking::queue::{Queue, QueuedJob};
-use crate::runtime::worker::blocking::{LocalWorker, PoolIdentity};
+use crate::runtime::worker::blocking::{PoolIdentity, attach_current, with_monitoring};
 use crate::task::handle::{JoinHandle, JoinHandlePool};
 use crate::task::preparation::prepare_blocking;
 
@@ -131,7 +131,7 @@ impl JoinableThreadPool {
                 .spawn(move || {
                     let monitoring =
                         monitoring.blocking_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Blocking));
-                    LocalWorker::install(identity, monitoring);
+                    attach_current(identity, monitoring);
                     if let Some(attached_tx) = attached_tx {
                         attached_tx.send(()).expect("the blocking pool owns the worker startup receiver");
                     }
@@ -143,7 +143,7 @@ impl JoinableThreadPool {
                             .as_ref()
                             .is_some_and(|shutdown| matches!(shutdown.state(), ShutdownState::Started));
                         if !canceled {
-                            LocalWorker::with_monitoring(|worker| worker.map(|worker| job.body.started_on(worker)));
+                            with_monitoring(|worker| worker.map(|worker| job.body.started_on(worker)));
                         }
                         let outcome = job.body.run(canceled);
                         active_count.fetch_sub(1, Ordering::SeqCst);
@@ -375,9 +375,10 @@ mod tests {
     use performables::sync::mutex::Mutex;
     use testing_aids::{TEST_TIMEOUT, execute_or_abandon};
 
-    use super::{JoinableThreadPool, LocalWorker, Pool, Worker};
+    use super::{JoinableThreadPool, Pool, Worker};
     use crate::runtime::config::RuntimeName;
     use crate::runtime::shutdown::Shutdown;
+    use crate::runtime::worker::blocking::{attach_current, is_current_pool};
 
     #[test]
     fn gamma_round2_late_shutdown_rejects_submission_and_drops_the_job_before_entering_the_pool() {
@@ -477,7 +478,7 @@ mod tests {
         let first_finished = finished.clone();
         let identity = Arc::clone(&pool.identity);
         assert!(pool.execute(move || {
-            assert!(LocalWorker::is_current_pool(&identity));
+            assert!(is_current_pool(&identity));
             assert_eq!(thread::current().name(), Some("arty-blocking-0"));
             started.send(()).unwrap();
             release_rx.recv().unwrap();
@@ -701,7 +702,7 @@ mod tests {
 
         assert!(pool.execute(move || {
             observed
-                .send((LocalWorker::is_current_pool(&current), LocalWorker::is_current_pool(&other)))
+                .send((is_current_pool(&current), is_current_pool(&other)))
                 .unwrap();
         }));
 
@@ -1041,7 +1042,7 @@ mod tests {
         let worker = Worker::new(Pool::new(RuntimeName::default(), None, Some(limit(1))), Shutdown::default());
         let monitoring = monitoring();
         let blocking = monitoring.blocking_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Blocking));
-        LocalWorker::install(Arc::clone(&worker.pool.identity), blocking);
+        attach_current(Arc::clone(&worker.pool.identity), blocking);
         worker.remote_results.shutdown().begin(ShutdownCause::default());
 
         let rejected = worker.spawn_blocking(|| 7, None, &monitoring).join().unwrap_err();

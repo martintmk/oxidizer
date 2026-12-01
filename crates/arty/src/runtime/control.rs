@@ -130,7 +130,6 @@ impl RuntimeControl {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn shutdown(&self) {
-        let cause = self.dispatcher.stop(arty_executor::ShutdownCause::default());
-        crate::runtime::worker::asynchronous::LocalWorker::begin_executor_shutdown(&self.dispatcher, cause);
+        _ = crate::runtime::worker::ThreadContext::begin_shutdown(&self.dispatcher, arty_executor::ShutdownCause::default());
     }
 }

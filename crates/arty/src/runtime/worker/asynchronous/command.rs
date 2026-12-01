@@ -9,11 +9,11 @@ use arty_executor::discard_task_panic_payload;
 use performables::sync::channel;
 use thread_aware::Thread;
 
+use super::LocalWorker;
 use crate::runtime::hook::HookRegistration;
-use crate::task::Context;
 use crate::task::preparation::RemoteFutureFactory;
 
-pub(crate) type IoAccess = Box<dyn FnOnce(&Context) + Send>;
+pub(crate) type IoAccess = Box<dyn FnOnce(&LocalWorker) + Send>;
 
 /// Owns a queued closure until the destination worker consumes it.
 ///
@@ -139,11 +139,11 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::task::{Context, Poll, Wake, Waker};
 
-    use arty_executor::Executor;
     use thread_aware::ThreadBuilder;
 
     use super::*;
     use crate::runtime::dispatch::DispatcherClient;
+    use crate::runtime::worker::WorkerExecutor;
 
     fn spawn_options(future_size: usize) -> crate::task::preparation::SpawnOptions {
         let thread = ThreadBuilder::default().build(std::thread::current().id());
@@ -215,10 +215,10 @@ mod tests {
             .build()
             .unwrap();
         let context = runtime.scheduler().block_on(async |context| context).unwrap();
-        let executor = Executor::builder().build();
+        let executor = WorkerExecutor::builder().build();
         let invoked = Arc::new(AtomicBool::new(false));
         let factory_invoked = Arc::clone(&invoked);
-        let factory = RemoteFutureFactory::new(move |_, _| {
+        let factory = RemoteFutureFactory::new(None, move |_, _| {
             factory_invoked.store(true, Ordering::Release);
         });
 
@@ -232,6 +232,7 @@ mod tests {
     fn queued_factory_disposal_contains_join_notification_panic() {
         let result_pool = crate::task::handle::JoinHandlePool::new(crate::runtime::shutdown::Shutdown::default());
         let (factory, join) = prepare_remote(
+            None,
             &result_pool,
             |_| std::future::ready(42),
             spawn_options(size_of::<std::future::Ready<i32>>()),
@@ -254,7 +255,7 @@ mod tests {
     fn queued_factory_disposal_contains_captured_destructor_panic() {
         let drops = Arc::new(AtomicUsize::new(0));
         let capture = PanicOnDrop(Arc::clone(&drops));
-        let factory = RemoteFutureFactory::new(move |_, _| {
+        let factory = RemoteFutureFactory::new(None, move |_, _| {
             let _ = &capture;
         });
 

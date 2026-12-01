@@ -8,7 +8,7 @@ use std::marker::PhantomData;
 use std::ops::ControlFlow;
 use std::time::{Duration, Instant};
 
-use arty_executor::{CycleOutcome, Executor, TaskSet};
+use arty_executor::{CycleOutcome, TaskSet};
 use performables::arc::Arc;
 use thread_aware::Thread;
 use tick::SimpleClock;
@@ -18,6 +18,7 @@ use crate::io::{Io, RuntimeDriverHost};
 use crate::runtime::dispatch::DispatcherClient;
 use crate::runtime::hook::HookRegistration;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
+use crate::runtime::worker::WorkerExecutor;
 use crate::runtime::worker::asynchronous::{CommandReceiver, LocalWorker, Signal, SpawnCommand, SystemCommand};
 #[cfg(test)]
 use crate::runtime::worker::asynchronous::{CommandSender, command_channel};
@@ -116,7 +117,7 @@ pub(crate) struct WorkerSignal(pub(crate) Arc<Signal>);
 struct ReadyWorkerState {
     commands: CommandReceiver,
     context: Context,
-    executor: Executor,
+    executor: WorkerExecutor,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -147,9 +148,8 @@ impl Worker {
         let (clock, clock_driver) = clock.activate(worker_waker.clone());
         let cycle_clock = SimpleClock::new_system();
 
-        let executor = Executor::builder()
+        let executor = WorkerExecutor::builder()
             .owner_waker(worker_waker)
-            .thread(thread.clone())
             .panic_policy(arty_executor::PanicPolicy::dynamic(resolve_task_panic))
             .monitoring(monitoring.clone());
         let executor = executor.build();
@@ -204,7 +204,7 @@ impl Worker {
             LocalWorker::with_monitoring(|worker| worker.map(seismograph_runtime::asynchronous::Worker::parked));
         }
 
-        if RuntimeDriverHost::execute_cycle_current(max_wait).is_err() {
+        if LocalWorker::with_attached(|local| local.active_driver().execute_cycle(local, max_wait)).is_err() {
             return self.finish_shutdown();
         }
 
@@ -264,7 +264,7 @@ impl Worker {
         // #[gamma::skip(cond.always_false, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         !can_suspend(&cycle_outcome, batch_exhausted) {
             CycleAction::Poll
-        } else if RuntimeDriverHost::has_primary_current() {
+        } else if LocalWorker::with_attached(|local| local.active_driver().has_primary()) {
             CycleAction::WaitForIo(next_timer)
         } else {
             CycleAction::WaitForSignal(next_timer)
@@ -303,7 +303,7 @@ impl Worker {
             }
             match command {
                 SystemCommand::AccessIo { access } => {
-                    access.into_inner()(&state.context);
+                    LocalWorker::with_attached(|local| access.into_inner()(local));
                 }
                 SystemCommand::RegisterHook { hook, source } => {
                     LocalWorker::install_hook(hook, source.as_ref());
@@ -800,11 +800,11 @@ mod tests {
         &worker.state.as_ref().unwrap().context
     }
 
-    fn worker_executor(worker: &Worker) -> &Executor {
+    fn worker_executor(worker: &Worker) -> &WorkerExecutor {
         &worker.state.as_ref().unwrap().executor
     }
 
-    fn worker_executor_mut(worker: &mut Worker) -> &mut Executor {
+    fn worker_executor_mut(worker: &mut Worker) -> &mut WorkerExecutor {
         &mut worker.state.as_mut().unwrap().executor
     }
 
@@ -849,7 +849,7 @@ mod tests {
     }
 
     fn test_factory(factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> RemoteFutureFactory {
-        RemoteFutureFactory::new(factory)
+        RemoteFutureFactory::new(None, factory)
     }
 
     #[derive(Clone)]
@@ -1364,14 +1364,17 @@ mod tests {
                 .unwrap();
         }
         let dispatcher = worker_context(&worker).dispatcher().clone();
-        let join = dispatcher.spawn(
-            |_| std::future::ready(()),
-            crate::task::preparation::SpawnOptions::new(
-                dispatcher.monitoring(),
-                seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
-                || crate::task::preparation::SpawnOptions::context(size_of::<std::future::Ready<()>>(), None),
-            ),
-        );
+        let join = crate::runtime::worker::SubmissionOrigin::with_current(|origin| {
+            dispatcher.spawn(
+                origin,
+                |_| std::future::ready(()),
+                crate::task::preparation::SpawnOptions::new(
+                    dispatcher.monitoring(),
+                    seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
+                    || crate::task::preparation::SpawnOptions::context(size_of::<std::future::Ready<()>>(), None),
+                ),
+            )
+        });
         commands.system_sender().send(SystemCommand::Shutdown).unwrap();
 
         assert!(worker.execute_step().is_break());
@@ -2128,20 +2131,23 @@ mod tests {
             .unwrap();
         let invoked = Arc::new(AtomicBool::new(false));
         let dispatcher = worker_context(&worker).dispatcher().clone();
-        let join = dispatcher.spawn(
-            {
-                let invoked = Arc::clone(&invoked);
-                move |_| {
-                    invoked.store(true, Ordering::Relaxed);
-                    std::future::ready(())
-                }
-            },
-            crate::task::preparation::SpawnOptions::new(
-                dispatcher.monitoring(),
-                seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
-                || crate::task::preparation::SpawnOptions::context(size_of::<std::future::Ready<()>>(), None),
-            ),
-        );
+        let join = crate::runtime::worker::SubmissionOrigin::with_current(|origin| {
+            dispatcher.spawn(
+                origin,
+                {
+                    let invoked = Arc::clone(&invoked);
+                    move |_| {
+                        invoked.store(true, Ordering::Relaxed);
+                        std::future::ready(())
+                    }
+                },
+                crate::task::preparation::SpawnOptions::new(
+                    dispatcher.monitoring(),
+                    seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller()),
+                    || crate::task::preparation::SpawnOptions::context(size_of::<std::future::Ready<()>>(), None),
+                ),
+            )
+        });
 
         assert!(worker.execute_step().is_break());
 

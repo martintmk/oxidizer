@@ -18,7 +18,10 @@ use thread_aware::{Thread, ThreadAware};
 use crate::runtime::hook::{HookRegistration, RetainedHooks, TaskObservers, TaskSpawn};
 use crate::runtime::monitoring::Monitoring;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
-use crate::runtime::worker::asynchronous::{CommandSender, LocalWorker, QueuedFactory, QueuedIoAccess, SpawnCommand, SystemCommand};
+use crate::runtime::worker::SubmissionOrigin;
+use crate::runtime::worker::asynchronous::{
+    CommandSender, IoAccess, QueuedFactory, QueuedIoAccess, SchedulerContext, SpawnCommand, SystemCommand,
+};
 use crate::runtime::worker::blocking::Worker;
 use crate::runtime::{Error, Workers};
 use crate::task::Context;
@@ -155,20 +158,32 @@ impl DispatcherCore {
         WorkerIndex(self.next_async_worker_index.fetch_add(1, Ordering::Relaxed) % self.worker_endpoints.len())
     }
 
-    pub(crate) fn spawn<FF, F>(&self, future_factory: FF, options: SpawnOptions) -> JoinHandle<F::Output>
+    pub(crate) fn spawn<FF, F>(
+        &self,
+        origin: &SubmissionOrigin<'_>,
+        future_factory: FF,
+        options: SpawnOptions,
+    ) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        self.enqueue(self.next_worker_index(), future_factory, options)
+        let endpoint = &self.worker_endpoints[usize::from(self.next_worker_index())];
+        self.enqueue(origin, endpoint, future_factory, options)
     }
 
     #[expect(
         clippy::result_large_err,
         reason = "the local fast path must return factory ownership without a heap allocation when the selected worker is not current"
     )]
-    pub(crate) fn spawn_relocating<FF, F>(&self, source: &Thread, future_factory: FF, options: SpawnOptions) -> JoinHandle<F::Output>
+    pub(crate) fn spawn_relocating<FF, F>(
+        &self,
+        origin: &SubmissionOrigin<'_>,
+        source: &Thread,
+        future_factory: FF,
+        options: SpawnOptions,
+    ) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
         F: Future + 'static,
@@ -179,32 +194,23 @@ impl DispatcherCore {
         if
         // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "The local scheduler lookup still rejects a nonmatching source worker and falls back to the same remote submission path.")]
         &endpoint.thread == source {
-            if let Some(join_handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
-                return join_handle;
-            }
-            // Only inspect local state when round-robin already chose the bound
-            // worker. A retained scheduler can still be used from another thread.
-            match LocalWorker::with_scheduler(|current| {
-                let Some(current) = current.filter(|current| current.thread() == &endpoint.thread) else {
-                    return Err((future_factory, options));
-                };
+            if let Some(current) = origin.scheduler().filter(|current| current.thread() == &endpoint.thread) {
+                if let Some(join_handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
+                    return join_handle;
+                }
                 let handle = current.spawn(future_factory, options);
                 if !current.tasks().is_executing() {
                     endpoint.waker.wake_by_ref();
                 }
-                Ok(handle)
-            }) {
-                Ok(handle) => return handle.relocate_result_from(endpoint.thread.clone()),
-                Err((future_factory, returned_options)) => {
-                    return self.spawn_relocating_on_worker(worker_index, future_factory, returned_options);
-                }
+                return handle.relocate_result_from(endpoint.thread.clone());
             }
         }
-        self.spawn_relocating_on_worker(worker_index, future_factory, options)
+        self.spawn_relocating_on_worker(origin, worker_index, future_factory, options)
     }
 
     pub(crate) fn spawn_at_worker_relocating<FF, F>(
         &self,
+        origin: &SubmissionOrigin<'_>,
         worker_index: WorkerIndex,
         future_factory: FF,
         options: SpawnOptions,
@@ -214,7 +220,7 @@ impl DispatcherCore {
         F: Future + 'static,
         F::Output: ThreadAware + 'static,
     {
-        self.spawn_relocating_on_worker(worker_index, future_factory, options)
+        self.spawn_relocating_on_worker(origin, worker_index, future_factory, options)
     }
 
     pub(crate) fn worker_index(&self, thread_id: ThreadId) -> Option<WorkerIndex> {
@@ -230,7 +236,7 @@ impl DispatcherCore {
         self.worker_endpoints.first().thread.owner() == thread.owner()
     }
 
-    pub(crate) fn access_io(&self, worker_index: WorkerIndex, access: Box<dyn FnOnce(&Context) + Send>) -> Result<(), Error> {
+    pub(crate) fn access_io(&self, worker_index: WorkerIndex, access: IoAccess) -> Result<(), Error> {
         if matches!(self.shutdown().state(), ShutdownState::Started) {
             return Err(self.runtime_shutting_down_error());
         }
@@ -260,18 +266,24 @@ impl DispatcherCore {
             return;
         }
         let hook = delivery;
-        let source = LocalWorker::current_thread().filter(|thread| self.owns(thread));
+        crate::runtime::worker::asynchronous::LocalWorker::with_scheduler(|current| {
+            self.deliver_hook(hook, current.filter(|current| self.owns(current.thread())))
+        });
+    }
+
+    fn deliver_hook(&self, hook: HookRegistration, current: Option<&SchedulerContext>) {
+        let source = current.map(SchedulerContext::thread);
         let mut remote = self
             .worker_endpoints
             .iter()
-            .filter(|endpoint| source.as_ref().is_none_or(|source| source != &endpoint.thread))
+            .filter(|endpoint| source.is_none_or(|source| source != &endpoint.thread))
             .peekable();
-        if let Some(source) = &source {
+        if let Some(current) = current {
             if remote.peek().is_none() {
-                LocalWorker::install_hook(hook, Some(source));
+                current.install_hook(hook, source);
                 return;
             }
-            LocalWorker::install_hook(hook.clone(), Some(source));
+            current.install_hook(hook.clone(), source);
         }
         while let Some(endpoint) = remote.next() {
             // The prepared clone becomes the final worker's data. Earlier
@@ -279,14 +291,14 @@ impl DispatcherCore {
             if remote.peek().is_none() {
                 _ = endpoint.commands.system_sender().send(SystemCommand::RegisterHook {
                     hook,
-                    source: source.clone(),
+                    source: source.cloned(),
                 });
                 endpoint.waker.wake_by_ref();
                 break;
             }
             _ = endpoint.commands.system_sender().send(SystemCommand::RegisterHook {
                 hook: hook.clone(),
-                source: source.clone(),
+                source: source.cloned(),
             });
             endpoint.waker.wake_by_ref();
         }
@@ -327,8 +339,9 @@ impl DispatcherCore {
         R: Send + 'static,
     {
         let runtime = self.monitoring();
+        let parent = SubmissionOrigin::with_current(|origin| origin.task());
         let monitoring = runtime.blocking_task(identity, || {
-            SpawnOptions::context(std::mem::size_of::<F>(), LocalWorker::current_task())
+            SpawnOptions::context(std::mem::size_of::<F>(), parent)
         });
         worker.spawn_blocking(body, monitoring, runtime)
     }
@@ -343,6 +356,7 @@ impl DispatcherCore {
 
     pub(crate) fn spawn_on_worker<FF, F>(
         &self,
+        origin: &SubmissionOrigin<'_>,
         worker_index: WorkerIndex,
         future_factory: FF,
         options: SpawnOptions,
@@ -352,12 +366,14 @@ impl DispatcherCore {
         F: Future + 'static,
         F::Output: Send + 'static,
     {
-        self.enqueue(worker_index, future_factory, options)
+        let endpoint = &self.worker_endpoints[usize::from(worker_index)];
+        self.enqueue(origin, endpoint, future_factory, options)
     }
 
     /// Records the execution worker so a successful result can relocate when its join is polled.
     fn spawn_relocating_on_worker<FF, F>(
         &self,
+        origin: &SubmissionOrigin<'_>,
         worker_index: WorkerIndex,
         future_factory: FF,
         options: SpawnOptions,
@@ -368,10 +384,18 @@ impl DispatcherCore {
         F::Output: ThreadAware + 'static,
     {
         let source = self.worker_endpoints[usize::from(worker_index)].thread.clone();
-        self.enqueue(worker_index, future_factory, options).relocate_result_from(source)
+        let endpoint = &self.worker_endpoints[usize::from(worker_index)];
+        self.enqueue(origin, endpoint, future_factory, options)
+            .relocate_result_from(source)
     }
 
-    fn enqueue<FF, F>(&self, worker_index: WorkerIndex, future_factory: FF, options: SpawnOptions) -> JoinHandle<F::Output>
+    fn enqueue<FF, F>(
+        &self,
+        origin: &SubmissionOrigin<'_>,
+        endpoint: &WorkerEndpoint,
+        future_factory: FF,
+        options: SpawnOptions,
+    ) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
         F: Future + 'static,
@@ -382,31 +406,29 @@ impl DispatcherCore {
             return join_handle;
         }
 
-        let worker = &self.worker_endpoints[usize::from(worker_index)];
         let identity = options.identity();
         let options = options
-            .enqueued(worker.commands.spawn_sender().len())
-            .observed_by(self.submission_observers(&worker.thread, identity));
-        let (future_factory, join_handle) = prepare_remote(&self.remote_results, future_factory, options);
-        self.send_prepared(worker_index, future_factory);
+            .enqueued(endpoint.commands.spawn_sender().len())
+            .observed_by(self.submission_observers(origin, &endpoint.thread, identity));
+        let (future_factory, join_handle) = prepare_remote(origin.factories(), &self.remote_results, future_factory, options);
+        Self::send_prepared(endpoint, future_factory);
         join_handle
     }
 
-    fn submission_observers(&self, target: &Thread, identity: TaskIdentity) -> Option<TaskObservers> {
+    fn submission_observers(&self, origin: &SubmissionOrigin<'_>, target: &Thread, identity: TaskIdentity) -> Option<TaskObservers> {
         // #[gamma::skip(cond.always_false, reason = "This guard only avoids hook discovery; the empty hook snapshot also returns no observers.")]
         if !self.retained_hooks.has_task_spawn() {
             return None;
         }
-        if LocalWorker::current_thread().is_some_and(|thread| self.owns(&thread)) {
-            LocalWorker::on_spawn(target, identity)
+        if let Some(current) = origin.scheduler().filter(|current| self.owns(current.thread())) {
+            current.on_spawn(target, identity)
         } else {
             self.retained_hooks
                 .execute_task_spawn(|| TaskSpawn::new(None, target.clone(), identity))
         }
     }
 
-    fn send_prepared(&self, worker_index: WorkerIndex, future_factory: RemoteFutureFactory) {
-        let endpoint = &self.worker_endpoints[usize::from(worker_index)];
+    fn send_prepared(endpoint: &WorkerEndpoint, future_factory: RemoteFutureFactory) {
         // A worker can close its channel before this send if shutdown already
         // reached that worker. The join handle detects the disconnection.
         _ = endpoint.commands.spawn_sender().send(SpawnCommand {
@@ -495,7 +517,7 @@ mod tests {
             TaskIdentity::from_location(std::panic::Location::caller()),
             || SpawnOptions::context(size_of::<F>(), None),
         );
-        dispatcher.spawn(future_factory, options)
+        SubmissionOrigin::with_current(|origin| dispatcher.spawn(origin, future_factory, options))
     }
 
     #[test]
@@ -733,7 +755,9 @@ mod tests {
             TaskIdentity::from_location(std::panic::Location::caller()),
             || SpawnOptions::context(size_of::<std::future::Ready<()>>(), None),
         );
-        dispatcher.spawn_on_worker(index, |_| std::future::ready(()), options);
+        SubmissionOrigin::with_current(|origin| {
+            dispatcher.spawn_on_worker(origin, index, |_| std::future::ready(()), options);
+        });
 
         assert_eq!((drain_spawn(&first_rx).len(), drain_spawn(&second_rx).len()), (0, 1),);
     }

@@ -5,14 +5,14 @@
 //!
 //! `Runtime` owns `WorkerJoiner`, which joins the asynchronous worker threads.
 //! Each asynchronous worker owns its executor, I/O drivers, and blocking
-//! worker. Each blocking worker owns its thread pools. `WorkerMarker` identifies
-//! both worker types without destructible thread-local state.
+//! worker. Each blocking worker owns its thread pools. `ThreadContext` identifies
+//! both worker types and stores their thread-local state.
 
 pub(crate) mod asynchronous;
 pub(crate) mod blocking;
 
 mod joiner;
-mod worker_marker;
+mod thread_context;
 
 pub(crate) use joiner::WorkerJoiner;
-pub(crate) use worker_marker::WorkerMarker;
+pub(crate) use thread_context::{AttachedWorker, SubmissionOrigin, ThreadContext, WorkerExecutor};

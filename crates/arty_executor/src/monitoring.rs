@@ -185,12 +185,7 @@ mod tests {
         });
         let runtime = Runtime::builder("executor-monitoring-states").build();
         let worker = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
-        let shared = ExecutorShared::new_with_monitoring(
-            Waker::noop().clone(),
-            std::thread::current().id(),
-            PanicPolicy::IGNORE,
-            Some(worker),
-        );
+        let shared = ExecutorShared::new::<crate::TestContext>(Waker::noop().clone(), PanicPolicy::IGNORE, Some(worker));
 
         let mut unmonitored = Unmonitored;
         let poll = unmonitored.poll_recorded_started(identity(), &shared, None);
@@ -279,12 +274,7 @@ mod tests {
         });
         let runtime = Runtime::builder("executor-monitored-cancellation").build();
         let worker = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
-        let shared = ExecutorShared::new_with_monitoring(
-            Waker::noop().clone(),
-            std::thread::current().id(),
-            PanicPolicy::IGNORE,
-            Some(worker),
-        );
+        let shared = ExecutorShared::new::<crate::TestContext>(Waker::noop().clone(), PanicPolicy::IGNORE, Some(worker));
 
         let queued = runtime
             .async_task(identity(), seismograph_runtime::TaskProperties::default)

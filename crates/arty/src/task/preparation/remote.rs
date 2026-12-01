@@ -10,10 +10,6 @@ use crate::task::Context;
 use crate::task::handle::{JoinHandle, JoinHandlePool};
 use crate::task::preparation::{DeferredTaskFactory, SpawnOptions, discard_panicking_drop};
 
-thread_local! {
-    static FUTURE_FACTORIES: MultiPool = MultiPool::new();
-}
-
 struct TaskFactory<F> {
     pending: Option<F>,
 }
@@ -58,25 +54,24 @@ pub(crate) struct RemoteFutureFactory {
 }
 
 impl RemoteFutureFactory {
-    pub(crate) fn new(factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> Self {
+    pub(crate) fn new(pool: Option<&MultiPool>, factory: impl FnOnce(Context, &TaskSet) + Send + 'static) -> Self {
         let factory = Cell::new(Some(factory));
         // A pooled box cannot move an erased FnOnce out of its slot. Take the concrete
         // closure through Cell instead, without requiring its captures to be Unpin.
         let factory = move |cx: Context, tasks: &TaskSet| {
             factory.take().expect("a remote factory is registered exactly once")(cx, tasks);
         };
-        let mut factory = Some(factory);
-        let inner = FUTURE_FACTORIES
-            .try_with(|pool| {
-                let factory = factory.take().expect("the pooled allocation consumes the factory once");
-                PoolBox::unsize(pool.alloc_box(factory), coerce!(dyn Fn(Context, &TaskSet) + Send))
-            })
-            .unwrap_or_else(|_| {
-                let pool = MultiPool::new();
-                let factory = factory.take().expect("the fallback allocation consumes the factory once");
-                PoolBox::unsize(pool.alloc_box(factory), coerce!(dyn Fn(Context, &TaskSet) + Send))
-            });
+        let inner = match pool {
+            Some(pool) => PoolBox::unsize(pool.alloc_box(factory), coerce!(dyn Fn(Context, &TaskSet) + Send)),
+            None => Self::allocate_fallback(factory),
+        };
         Self { inner }
+    }
+
+    #[cold]
+    fn allocate_fallback(factory: impl Fn(Context, &TaskSet) + Send + 'static) -> PoolBox<ErasedRemoteFutureFactory> {
+        let pool = MultiPool::new();
+        PoolBox::unsize(pool.alloc_box(factory), coerce!(dyn Fn(Context, &TaskSet) + Send))
     }
 
     pub(crate) fn register(self, cx: Context, tasks: &TaskSet) {
@@ -85,6 +80,7 @@ impl RemoteFutureFactory {
 }
 
 pub(crate) fn prepare_remote<FF, F>(
+    factories: Option<&MultiPool>,
     result_pool: &JoinHandlePool,
     future_factory: FF,
     options: SpawnOptions,
@@ -96,7 +92,7 @@ where
 {
     let (handle, result_tx) = result_pool.handle();
     let future_factory = TaskFactory::new(future_factory);
-    let future_factory = RemoteFutureFactory::new(move |cx, tasks| {
+    let future_factory = RemoteFutureFactory::new(factories, move |cx, tasks| {
         let future_factory = future_factory.into_inner();
         let destination = cx.thread().clone();
         let inner = DeferredTaskFactory::new(future_factory, cx);
@@ -115,6 +111,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::*;
+    use crate::runtime::worker::SubmissionOrigin;
 
     thread_local! {
         static FACTORY_ON_DROP: RefCell<Option<FactoryOnDrop>> = const { RefCell::new(None) };
@@ -124,7 +121,10 @@ mod tests {
 
     impl Drop for FactoryOnDrop {
         fn drop(&mut self) {
-            drop(RemoteFutureFactory::new(|_, _| {}));
+            SubmissionOrigin::with_current(|origin| {
+                assert!(origin.factories().is_none());
+                drop(RemoteFutureFactory::new(origin.factories(), |_, _| {}));
+            });
             self.0.send(()).unwrap();
         }
     }
@@ -133,14 +133,17 @@ mod tests {
     fn remote_factory_reuses_its_pool_slot() {
         fn factory(_: Context, _: &TaskSet) {}
 
-        let first = RemoteFutureFactory::new(factory);
+        let first = SubmissionOrigin::with_current(|origin| RemoteFutureFactory::new(origin.factories(), factory));
         let address = std::ptr::from_ref(&*first.inner).cast::<()>();
-        let chunks = FUTURE_FACTORIES.with(MultiPool::chunks_allocated);
+        let chunks = SubmissionOrigin::with_current(|origin| origin.factories().unwrap().chunks_allocated());
         drop(first);
-        let second = RemoteFutureFactory::new(factory);
+        let second = SubmissionOrigin::with_current(|origin| RemoteFutureFactory::new(origin.factories(), factory));
 
         assert_eq!(std::ptr::from_ref(&*second.inner).cast::<()>(), address);
-        assert_eq!(FUTURE_FACTORIES.with(MultiPool::chunks_allocated), chunks);
+        assert_eq!(
+            SubmissionOrigin::with_current(|origin| origin.factories().unwrap().chunks_allocated()),
+            chunks
+        );
     }
 
     #[test]
@@ -150,7 +153,7 @@ mod tests {
             FACTORY_ON_DROP.with(|slot| {
                 assert!(slot.replace(Some(FactoryOnDrop(completed))).is_none());
             });
-            FUTURE_FACTORIES.with(|_| {});
+            SubmissionOrigin::with_current(|origin| assert!(origin.factories().is_some()));
         })
         .join()
         .unwrap();

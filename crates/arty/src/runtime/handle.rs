@@ -188,16 +188,16 @@ impl Runtime {
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn stop(mut self) -> Result<(), Error> {
-        self.stop_with(crate::runtime::worker::WorkerMarker::is_current(), Self::wait)
+        let current_worker =
+            crate::runtime::worker::ThreadContext::begin_shutdown(&self.scheduler.dispatcher, arty_executor::ShutdownCause::default());
+        self.stop_with(current_worker, Self::wait)
     }
 
     // #[gamma::skip(parameter.default_shadow, tag = "timeout", reason = "The November 4 afternoon campaign timed out when resetting current_worker made a worker try to join itself.")]
     fn stop_with(&mut self, current_worker: bool, wait: impl FnOnce(&mut Self) -> Result<(), Error>) -> Result<(), Error> {
-        let cause = self.scheduler.dispatcher.stop(arty_executor::ShutdownCause::default());
         if
         // #[gamma::skip(cond.always_false, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
         current_worker {
-            crate::runtime::worker::asynchronous::LocalWorker::begin_executor_shutdown(&self.scheduler.dispatcher, cause);
             self.shutdown_on_drop = false;
             // #[gamma::skip(stmt.delete_call, tag = "timeout", reason = "November 4 campaign: this mutation exceeded the test timeout")]
             panic_shutdown_from_worker("Runtime::stop");
@@ -231,9 +231,7 @@ impl Drop for Runtime {
             return;
         }
 
-        let cause = self.scheduler.dispatcher.stop(arty_executor::ShutdownCause::default());
-        if crate::runtime::worker::WorkerMarker::is_current() {
-            crate::runtime::worker::asynchronous::LocalWorker::begin_executor_shutdown(&self.scheduler.dispatcher, cause);
+        if crate::runtime::worker::ThreadContext::begin_shutdown(&self.scheduler.dispatcher, arty_executor::ShutdownCause::default()) {
             // #[gamma::skip(cond.always_false, tag = "oom", reason = "The November 4 afternoon campaign exceeded its memory limit when this guard no longer prevented another panic during worker unwinding.")]
             if std::thread::panicking() {
                 return;

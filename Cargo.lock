@@ -306,8 +306,6 @@ dependencies = [
  "seismograph",
  "seismograph_runtime",
  "static_assertions",
- "thread_aware",
- "thread_aware_core",
  "tick",
 ]
 

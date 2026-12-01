@@ -11,7 +11,7 @@ mod pools;
 mod queue;
 mod worker;
 
-pub(crate) use local_worker::LocalWorker;
+pub(crate) use local_worker::{LocalWorker, attach as attach_current, is_current_pool, with_monitoring};
 pub(crate) use pools::Pools;
 pub(crate) use worker::{Pool, Worker};
 

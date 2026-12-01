@@ -11,7 +11,7 @@ use thread_aware::{Thread, ThreadAware};
 use super::JoinError;
 use crate::runtime::Shutdown;
 use crate::runtime::worker::asynchronous::LocalWorker as AsyncLocalWorker;
-use crate::runtime::worker::blocking::{LocalWorker as BlockingLocalWorker, PoolIdentity};
+use crate::runtime::worker::blocking::{PoolIdentity, is_current_pool};
 
 #[cfg(test)]
 mod gamma_round2_tests {
@@ -178,7 +178,7 @@ where
 
 fn assert_not_current_blocking_pool(blocking_pool: Option<&PoolIdentity>) {
     assert!(
-        !blocking_pool.is_some_and(BlockingLocalWorker::is_current_pool),
+        !blocking_pool.is_some_and(is_current_pool),
         "blocking JoinHandle cannot be polled while the current blocking pool waits for it"
     );
 }
@@ -207,9 +207,12 @@ where
 
         if let Poll::Ready(Ok(value)) = &mut result
             && let Some(relocation) = this.relocation.as_ref()
-            && let Some(destination) = AsyncLocalWorker::current_thread()
         {
-            (relocation.relocate)(value, Some(&relocation.source), &destination);
+            AsyncLocalWorker::with_scheduler(|scheduler| {
+                if let Some(scheduler) = scheduler {
+                    (relocation.relocate)(value, Some(&relocation.source), scheduler.thread());
+                }
+            });
         }
         if result.is_ready() {
             this.state = State::Completed;

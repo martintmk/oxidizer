@@ -10,11 +10,9 @@ use performables::arc::Arc;
 use performables::sync::channel;
 use thread_aware::{Thread, ThreadAware};
 
-use super::driver_host::RuntimeDriverHost;
 use crate::runtime::Error;
 use crate::runtime::dispatch::{DispatcherClient, WorkerIndex};
 use crate::runtime::worker::asynchronous::LocalWorker;
-use crate::task::Context;
 
 /// Access to an Arty runtime's I/O contexts.
 ///
@@ -104,17 +102,20 @@ impl Io {
             return Err(error);
         }
 
-        if let Some(result) = RuntimeDriverHost::try_context_current(&self.runtime, &self.thread, options) {
-            return result;
-        }
-        if LocalWorker::is_current() {
-            return Err(Error::io_outside_worker());
-        }
-        let Some(worker_index) = self.dispatcher.worker_index(self.thread.id()) else {
-            return Err(Error::io_outside_worker());
-        };
-        let options = options.clone();
-        self.try_context_from_external_thread(worker_index, options)
+        LocalWorker::with_current(|current| {
+            if let Some(current) = current {
+                return current
+                    .driver_host()
+                    .filter(|host| host.matches(&self.runtime, &self.thread))
+                    .ok_or_else(Error::io_outside_worker)?
+                    .context(current, options);
+            }
+            let Some(worker_index) = self.dispatcher.worker_index(self.thread.id()) else {
+                return Err(Error::io_outside_worker());
+            };
+            let options = options.clone();
+            self.try_context_from_external_thread(worker_index, options)
+        })
     }
 
     fn try_context_from_external_thread<C>(&self, worker_index: WorkerIndex, options: C::ContextOptions) -> Result<C, Error>
@@ -123,11 +124,8 @@ impl Io {
         C::ContextOptions: Clone + Send + 'static,
     {
         let (result_tx, result_rx) = channel::unbounded();
-        let io = self.clone();
-        let access = Box::new(move |_: &Context| {
-            let result = RuntimeDriverHost::try_context_current(&io.runtime, &io.thread, &options)
-                .expect("the dispatcher invokes I/O access on its assigned worker before uninstalling that worker's driver host");
-            _ = result_tx.send(result);
+        let access = Box::new(move |local: &LocalWorker| {
+            _ = result_tx.send(local.active_driver().context(local, &options));
         });
         self.dispatcher.access_io(worker_index, access)?;
         receive_context(&result_rx, &self.dispatcher)
@@ -161,10 +159,10 @@ pub(super) fn runtime_error(dispatcher: &DispatcherClient) -> Option<Error> {
     Error::from_shutdown(dispatcher.shutdown())
 }
 
-pub(super) fn fail_runtime(dispatcher: &DispatcherClient, error: DriverError) -> Error {
+pub(super) fn fail_runtime(dispatcher: &DispatcherClient, local: &LocalWorker, error: DriverError) -> Error {
     let error = Arc::new(error);
     let cause = dispatcher.stop(Error::io_failure(Arc::clone(&error)).into_shutdown_cause());
-    crate::runtime::worker::asynchronous::LocalWorker::begin_executor_shutdown(dispatcher, cause);
+    local.shutdown_if_owned(dispatcher, cause);
     Error::io_failure(error)
 }
 
@@ -187,7 +185,7 @@ mod tests {
     use arty_io_core::{Cycle, Driver, DriverOptions};
 
     use super::*;
-    use crate::runtime::worker::WorkerMarker;
+    use crate::runtime::worker::blocking;
 
     thread_local! {
         static IO_ON_DROP: RefCell<Option<IoOnDrop>> = const { RefCell::new(None) };
@@ -285,7 +283,10 @@ mod tests {
             IO_ON_DROP.with(|owner| {
                 assert!(owner.replace(Some(IoOnDrop { io, completed })).is_none());
             });
-            WorkerMarker::attach();
+            let monitoring = seismograph_runtime::Runtime::builder("")
+                .build()
+                .blocking_worker(seismograph_runtime::WorkerMetadata::new(seismograph_runtime::WorkerRole::Blocking));
+            blocking::attach_current(Arc::new(()), monitoring);
             scheduler.spawn(async |_| {}).join().unwrap();
         })
         .join()
