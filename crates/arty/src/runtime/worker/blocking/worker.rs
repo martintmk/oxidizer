@@ -694,9 +694,7 @@ mod tests {
         let (observed, received) = channel();
 
         assert!(pool.execute(move || {
-            observed
-                .send((is_current_pool(&current), is_current_pool(&other)))
-                .unwrap();
+            observed.send((is_current_pool(&current), is_current_pool(&other))).unwrap();
         }));
 
         assert_eq!(received.recv_timeout(TEST_TIMEOUT).unwrap(), (true, false));

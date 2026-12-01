@@ -71,14 +71,6 @@ impl LocalWorker {
         Self::with_current(|current| current.is_some())
     }
 
-    pub(crate) fn current_thread() -> Option<Thread> {
-        Self::with_scheduler(|current| current.map(|current| current.thread().clone()))
-    }
-
-    pub(crate) fn current_task() -> Option<TaskIdentity> {
-        Self::with_scheduler(|current| current.and_then(|current| current.tasks().current()))
-    }
-
     pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::asynchronous::Worker>) -> R) -> R {
         Self::with_current(|current| run(current.map(|current| &current.monitoring)))
     }
@@ -97,6 +89,7 @@ impl LocalWorker {
         Ref::filter_map(self.scheduler.borrow(), Option::as_ref).ok()
     }
 
+    #[cfg(test)]
     pub(crate) fn begin_executor_shutdown(dispatcher: &DispatcherClient, cause: ShutdownCause) {
         Self::with_current(|current| {
             if let Some(current) = current {
@@ -109,10 +102,6 @@ impl LocalWorker {
         if let Some(current) = self.scheduler().filter(|current| dispatcher.owns(current.thread())) {
             current.executor_shutdown.trigger(cause);
         }
-    }
-
-    pub(crate) fn on_spawn(target: &Thread, identity: TaskIdentity) -> Option<TaskObservers> {
-        Self::with_scheduler(|current| current.and_then(|current| current.on_spawn(target, identity)))
     }
 
     pub(crate) fn on_panic(panic: arty_executor::TaskPanicPayload) -> (arty_executor::PanicAction, arty_executor::TaskPanicPayload) {
@@ -155,11 +144,7 @@ impl LocalWorker {
         self.driver_host().expect("the running worker retains its I/O host")
     }
 
-    pub(crate) fn with_driver_host<R>(f: impl FnOnce(&RuntimeDriverHost) -> R) -> R {
-        Self::with_current(|current| current.and_then(Self::driver_host).as_deref().map(f))
-            .expect("the task worker must install its I/O driver host before running")
-    }
-
+    #[cfg(test)]
     pub(crate) fn try_with_driver_host<R>(f: impl FnOnce(&RuntimeDriverHost) -> R) -> Option<R> {
         Self::with_current(|current| current.and_then(Self::driver_host).as_deref().map(f))
     }
@@ -225,7 +210,9 @@ impl SchedulerContext {
         let identity = options.identity();
         let observers = self.execute_spawn_hooks(self.thread(), identity);
         let inner = DeferredTaskFactory::new(future_factory, self.context.clone());
-        options.observed_by(observers).register(self.thread(), &self.tasks, inner, result_tx);
+        options
+            .observed_by(observers)
+            .register(self.thread(), &self.tasks, inner, result_tx);
         handle
     }
 

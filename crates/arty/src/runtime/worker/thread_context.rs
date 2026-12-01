@@ -81,10 +81,6 @@ impl ThreadContext {
         })
     }
 
-    pub(crate) fn worker(&self) -> Option<&AttachedWorker> {
-        self.worker.get()
-    }
-
     pub(crate) fn async_worker(&self) -> Option<&asynchronous::LocalWorker> {
         match self.worker.get()? {
             AttachedWorker::Async(local) => Some(local),

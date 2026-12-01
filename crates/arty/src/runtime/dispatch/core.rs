@@ -158,12 +158,7 @@ impl DispatcherCore {
         WorkerIndex(self.next_async_worker_index.fetch_add(1, Ordering::Relaxed) % self.worker_endpoints.len())
     }
 
-    pub(crate) fn spawn<FF, F>(
-        &self,
-        origin: &SubmissionOrigin<'_>,
-        future_factory: FF,
-        options: SpawnOptions,
-    ) -> JoinHandle<F::Output>
+    pub(crate) fn spawn<FF, F>(&self, origin: &SubmissionOrigin<'_>, future_factory: FF, options: SpawnOptions) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
         F: Future + 'static,
@@ -173,10 +168,6 @@ impl DispatcherCore {
         self.enqueue(origin, endpoint, future_factory, options)
     }
 
-    #[expect(
-        clippy::result_large_err,
-        reason = "the local fast path must return factory ownership without a heap allocation when the selected worker is not current"
-    )]
     pub(crate) fn spawn_relocating<FF, F>(
         &self,
         origin: &SubmissionOrigin<'_>,
@@ -193,17 +184,17 @@ impl DispatcherCore {
         let endpoint = &self.worker_endpoints[usize::from(worker_index)];
         if
         // #[gamma::skip(cond.always_true, tag = "equivalent", reason = "The local scheduler lookup still rejects a nonmatching source worker and falls back to the same remote submission path.")]
-        &endpoint.thread == source {
-            if let Some(current) = origin.scheduler().filter(|current| current.thread() == &endpoint.thread) {
-                if let Some(join_handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
-                    return join_handle;
-                }
-                let handle = current.spawn(future_factory, options);
-                if !current.tasks().is_executing() {
-                    endpoint.waker.wake_by_ref();
-                }
-                return handle.relocate_result_from(endpoint.thread.clone());
+        &endpoint.thread == source
+            && let Some(current) = origin.scheduler().filter(|current| current.thread() == &endpoint.thread)
+        {
+            if let Some(join_handle) = JoinHandle::try_from_shutdown(self.shutdown()) {
+                return join_handle;
             }
+            let handle = current.spawn(future_factory, options);
+            if !current.tasks().is_executing() {
+                endpoint.waker.wake_by_ref();
+            }
+            return handle.relocate_result_from(endpoint.thread.clone());
         }
         self.spawn_relocating_on_worker(origin, worker_index, future_factory, options)
     }
@@ -267,7 +258,7 @@ impl DispatcherCore {
         }
         let hook = delivery;
         crate::runtime::worker::asynchronous::LocalWorker::with_scheduler(|current| {
-            self.deliver_hook(hook, current.filter(|current| self.owns(current.thread())))
+            self.deliver_hook(hook, current.filter(|current| self.owns(current.thread())));
         });
     }
 
@@ -339,10 +330,12 @@ impl DispatcherCore {
         R: Send + 'static,
     {
         let runtime = self.monitoring();
+        #[expect(
+            clippy::redundant_closure_for_method_calls,
+            reason = "the method item cannot satisfy the callback's higher-ranked lifetime"
+        )]
         let parent = SubmissionOrigin::with_current(|origin| origin.task());
-        let monitoring = runtime.blocking_task(identity, || {
-            SpawnOptions::context(std::mem::size_of::<F>(), parent)
-        });
+        let monitoring = runtime.blocking_task(identity, || SpawnOptions::context(std::mem::size_of::<F>(), parent));
         worker.spawn_blocking(body, monitoring, runtime)
     }
 
@@ -385,8 +378,7 @@ impl DispatcherCore {
     {
         let source = self.worker_endpoints[usize::from(worker_index)].thread.clone();
         let endpoint = &self.worker_endpoints[usize::from(worker_index)];
-        self.enqueue(origin, endpoint, future_factory, options)
-            .relocate_result_from(source)
+        self.enqueue(origin, endpoint, future_factory, options).relocate_result_from(source)
     }
 
     fn enqueue<FF, F>(

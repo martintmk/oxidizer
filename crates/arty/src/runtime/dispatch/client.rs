@@ -95,12 +95,7 @@ impl DispatcherClient {
         self.core.spawn_on_worker(origin, worker_index, future_factory, options)
     }
 
-    pub(crate) fn spawn<FF, F>(
-        &self,
-        origin: &SubmissionOrigin<'_>,
-        future_factory: FF,
-        options: SpawnOptions,
-    ) -> JoinHandle<F::Output>
+    pub(crate) fn spawn<FF, F>(&self, origin: &SubmissionOrigin<'_>, future_factory: FF, options: SpawnOptions) -> JoinHandle<F::Output>
     where
         FF: FnOnce(Context) -> F + Send + 'static,
         F: Future + 'static,
@@ -143,9 +138,7 @@ impl DispatcherClient {
 
     fn spawn_options(&self, origin: &SubmissionOrigin<'_>, identity: TaskIdentity, future_size: usize) -> SpawnOptions {
         let parent = origin.task();
-        SpawnOptions::new(self.monitoring(), identity, || {
-            SpawnOptions::context(future_size, parent)
-        })
+        SpawnOptions::new(self.monitoring(), identity, || SpawnOptions::context(future_size, parent))
     }
 
     pub(crate) fn access_io(&self, worker_index: WorkerIndex, access: IoAccess) -> Result<(), Error> {

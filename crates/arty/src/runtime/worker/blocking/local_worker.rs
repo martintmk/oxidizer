@@ -21,16 +21,8 @@ impl LocalWorker {
         &self.monitoring
     }
 
-    pub(crate) fn install(pool: super::PoolIdentity, monitoring: seismograph_runtime::blocking::Worker) {
-        attach(pool, monitoring);
-    }
-
     pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::blocking::Worker>) -> R) -> R {
         with_monitoring(run)
-    }
-
-    pub(crate) fn is_current_pool(pool: &super::PoolIdentity) -> bool {
-        is_current_pool(pool)
     }
 }
 
@@ -43,9 +35,7 @@ pub(crate) fn with_monitoring<R>(run: impl FnOnce(Option<&seismograph_runtime::b
 }
 
 pub(crate) fn is_current_pool(pool: &super::PoolIdentity) -> bool {
-    ThreadContext::with(
-        |ctx| matches!(ctx.and_then(ThreadContext::blocking_worker), Some(current) if Arc::ptr_eq(&current.pool, pool)),
-    )
+    ThreadContext::with(|ctx| matches!(ctx.and_then(ThreadContext::blocking_worker), Some(current) if Arc::ptr_eq(&current.pool, pool)))
 }
 
 #[cfg(test)]
