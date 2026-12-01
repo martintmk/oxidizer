@@ -701,6 +701,31 @@ fn spawn_hook_runs_for_a_detached_scheduler() {
     runtime.stop().unwrap();
 }
 
+#[test]
+fn foreign_runtime_submission_runs_one_neutral_spawn_hook() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let target = Runtime::builder()
+        .workers(WorkersPolicy::exactly(1))
+        .on(HookFn::<TaskSpawn, _>::new(PanicCount(Arc::clone(&calls)), |event, count| {
+            assert!(event.origin().is_none());
+            count.0.fetch_add(1, Ordering::SeqCst);
+        }))
+        .build()
+        .unwrap();
+    let scheduler = target.scheduler().block_on(async |cx| cx.scheduler().clone()).unwrap();
+    let baseline = calls.load(Ordering::SeqCst);
+    let source = Runtime::builder().workers(WorkersPolicy::exactly(1)).build().unwrap();
+
+    source
+        .scheduler()
+        .block_on(async move |_| scheduler.spawn(async |_| {}).await.unwrap())
+        .unwrap();
+
+    assert_eq!(calls.load(Ordering::SeqCst), baseline + 1);
+    source.stop().unwrap();
+    target.stop().unwrap();
+}
+
 #[derive(Clone)]
 struct NeutralSpawnProbe {
     factory_created: Arc<AtomicBool>,
