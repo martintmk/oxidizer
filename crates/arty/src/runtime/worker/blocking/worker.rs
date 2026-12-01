@@ -174,12 +174,6 @@ impl JoinableThreadPool {
         self.queued_count.load(Ordering::SeqCst)
     }
 
-    // #[gamma::skip(fn_value.unit, reason = "Consuming self still runs Pool::drop, which calls shutdown_and_join.")]
-    fn join(mut self) {
-        // #[gamma::skip(stmt.delete_call, reason = "Consuming self still runs Pool::drop, which calls shutdown_and_join.")]
-        self.shutdown_and_join();
-    }
-
     fn shutdown_and_join(&mut self) {
         if let Some(jobs) = self.jobs.take() {
             jobs.stop();
@@ -335,8 +329,7 @@ impl Pool {
         // hold its submission lock while waiting for blocking functions to finish.
         let pool = self.inner.lock_result().expect(ERR_POISONED_LOCK).take();
         if let Some(pool) = pool {
-            // #[gamma::skip(stmt.delete_call, reason = "Dropping the consumed pool also calls shutdown_and_join through Pool::drop.")]
-            pool.join();
+            drop(pool);
         }
     }
 
@@ -707,7 +700,7 @@ mod tests {
         }));
 
         assert_eq!(received.recv_timeout(TEST_TIMEOUT).unwrap(), (true, false));
-        pool.join();
+        drop(pool);
     }
 
     #[test]
@@ -723,7 +716,7 @@ mod tests {
 
         assert_eq!(pool.active_count(), 1);
         release.send(()).unwrap();
-        pool.join();
+        drop(pool);
     }
 
     #[test]
@@ -797,7 +790,7 @@ mod tests {
         assert!(pool.execute(move || completed.send(()).unwrap()));
 
         received.recv_timeout(TEST_TIMEOUT).unwrap();
-        pool.join();
+        drop(pool);
     }
 
     #[test]
@@ -826,7 +819,7 @@ mod tests {
         assert!(debug.contains("queued_count: 0"));
         assert!(debug.contains("active_count: 0"));
         assert!(debug.contains("max_count: 1"));
-        pool.join();
+        drop(pool);
     }
 
     #[test]
