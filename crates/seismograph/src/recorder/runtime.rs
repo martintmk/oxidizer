@@ -33,7 +33,6 @@ macro_rules! identifier {
 }
 
 identifier!(RuntimeId, "Process-monotonic identity assigned to a logical runtime.");
-identifier!(WorkerId, "Process-monotonic identity assigned to a runtime worker.");
 identifier!(TaskId, "Process-monotonic identity assigned to a runtime task.");
 identifier!(TransferId, "Process-monotonic identity assigned to an instance transfer.");
 identifier!(
@@ -47,8 +46,6 @@ identifier!(
 pub struct RuntimeEvent {
     /// Logical runtime that owns the event.
     pub runtime_id: RuntimeId,
-    /// Worker associated with the event, when one exists.
-    pub worker_id: Option<WorkerId>,
     /// Task or instance type descriptor, when the event has one.
     pub type_id: Option<TypeDescriptorId>,
     /// Primary task, transfer, type, or driver identity selected by the event kind.
@@ -64,25 +61,17 @@ pub struct RuntimeEvent {
 impl RuntimeEvent {
     /// Creates context for a runtime.
     ///
-    /// Worker and type identities are absent. Event-specific numeric fields are zero.
+    /// The type identity is absent. Event-specific numeric fields are zero.
     #[must_use]
     pub const fn new(runtime_id: RuntimeId) -> Self {
         Self {
             runtime_id,
-            worker_id: None,
             type_id: None,
             subject_id: 0,
             related_id: 0,
             value_0: 0,
             value_1: 0,
         }
-    }
-
-    /// Sets the worker associated with the event.
-    #[must_use]
-    pub const fn worker_id(mut self, worker_id: WorkerId) -> Self {
-        self.worker_id = Some(worker_id);
-        self
     }
 
     /// Sets the task or instance type descriptor.

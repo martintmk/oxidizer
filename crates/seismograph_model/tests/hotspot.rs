@@ -11,7 +11,7 @@ use seismograph::recorder::Policies;
 use seismograph::recorder::alloc::{Allocation, AllocationId, EventThreadId, HeapId, HeapKind};
 use seismograph::recorder::event::{Address, Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, ObjectId};
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId};
 use seismograph::recorder::thread::ThreadId;
 use seismograph::snapshot::{DecodedSnapshot, SourceSnapshot, Symbol};
 use seismograph_model::Model;
@@ -1289,7 +1289,6 @@ fn runtime_event(
         kind,
         EventPayload::Runtime({
             let mut value = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap());
-            value.worker_id = worker.and_then(WorkerId::from_raw);
             value.type_id = TypeDescriptorId::from_raw(descriptor);
             value.subject_id = task;
             value.related_id = 0;
@@ -1483,7 +1482,7 @@ fn runtime_hotspot_model() -> Model {
         events.push(runtime_event(
             sequence,
             timestamp,
-            EventKind::TaskEnqueued,
+            EventKind::BlockingTaskEnqueued,
             Some(2),
             task,
             0,
@@ -1494,7 +1493,7 @@ fn runtime_hotspot_model() -> Model {
         events.push(runtime_event(
             sequence,
             timestamp,
-            EventKind::TaskMaterialized,
+            EventKind::BlockingTaskStarted,
             Some(2),
             task,
             2,
@@ -1505,7 +1504,7 @@ fn runtime_hotspot_model() -> Model {
         events.push(runtime_event(
             sequence,
             timestamp,
-            EventKind::TaskCompleted,
+            EventKind::BlockingTaskCompleted,
             Some(2),
             task,
             2,

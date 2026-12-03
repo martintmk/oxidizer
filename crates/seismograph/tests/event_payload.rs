@@ -10,7 +10,7 @@ use seismograph::recorder::event::{
     Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
 use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId, WorkerId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TypeDescriptorId};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::snapshot::{DecodedSnapshot, decode, test_util};
 
@@ -44,7 +44,6 @@ fn typed_payloads_round_trip_without_explicit_variant_wrappers() {
     .new_size(128)
     .alignment(allocation.alignment);
     let runtime = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
-        .worker_id(WorkerId::from_raw(2).unwrap())
         .type_id(TypeDescriptorId::from_raw(3).unwrap())
         .subject_id(31)
         .related_id(37)

@@ -315,20 +315,18 @@ pub enum EventKind {
     RuntimeStopping,
     /// A logical runtime stopped.
     RuntimeStopped,
-    /// A runtime worker started.
+    /// Reserved legacy runtime-worker start event.
     WorkerStarted,
-    /// A runtime worker stopped.
+    /// Reserved legacy runtime-worker stop event.
     WorkerStopped,
-    /// A runtime worker parked.
+    /// Reserved legacy runtime-worker park event.
     WorkerParked,
-    /// A runtime worker unparked.
+    /// Reserved legacy runtime-worker unpark event.
     WorkerUnparked,
     /// An asynchronous task was assigned its process identity.
     ///
     /// Values:
     ///
-    /// - `worker_id`: Origin worker, when the runtime creates the task on a
-    ///   worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Parent task identity, or zero.
@@ -340,7 +338,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Origin worker, when one exists.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -351,7 +348,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -362,7 +358,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -374,18 +369,16 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
-    /// - `value_0`: Poll duration in nanoseconds.
+    /// - `value_0`: Zero. Consumers derive poll duration from event timestamps.
     /// - `value_1`: Zero.
     TaskPollFinished,
     /// An asynchronous task completed successfully.
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -396,7 +389,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Last execution worker, when one exists.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -407,7 +399,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -488,7 +479,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: No worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -509,8 +499,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Origin worker, when the runtime creates the task on a
-    ///   worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Parent task identity, or zero.
@@ -521,7 +509,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Origin worker, when one exists.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -532,7 +519,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -543,7 +529,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -554,7 +539,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker, when execution started.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -566,7 +550,6 @@ pub enum EventKind {
     ///
     /// Values:
     ///
-    /// - `worker_id`: Execution worker.
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
@@ -1314,7 +1297,6 @@ mod tests {
         let allocation = allocation();
         let runtime = RuntimeEvent {
             runtime_id: RuntimeId::from_raw(1).unwrap(),
-            worker_id: None,
             type_id: None,
             subject_id: 2,
             related_id: 3,
@@ -1412,7 +1394,6 @@ mod tests {
             EventKind::RuntimeCreated,
             RuntimeEvent {
                 runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: None,
                 type_id: None,
                 subject_id: 7,
                 related_id: 0,

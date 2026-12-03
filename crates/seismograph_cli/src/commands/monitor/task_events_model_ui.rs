@@ -373,7 +373,7 @@ mod tests {
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
     use seismograph::recorder::event::{Event, EventKind, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::recorder::{Policies, Policy};
     use seismograph::snapshot::{DecodedSnapshot, Symbol};
@@ -450,20 +450,15 @@ mod tests {
                 ThreadId::new(1),
                 EventSequence::new(sequence),
                 kind,
-                EventPayload::Runtime({
-                    let mut value = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap());
-                    value.worker_id = WorkerId::from_raw(1);
-                    value.type_id = None;
-                    value.subject_id = 1;
-                    value.related_id = 0;
-                    value.value_0 = match kind {
-                        EventKind::WorkerStarted => 1,
-                        EventKind::TaskPollFinished => 60,
-                        _ => 0,
-                    };
-                    value.value_1 = 0;
-                    value
-                }),
+                EventPayload::Runtime(
+                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                        .subject_id(1)
+                        .value_0(match kind {
+                            EventKind::WorkerStarted => 1,
+                            EventKind::TaskPollFinished => 60,
+                            _ => 0,
+                        }),
+                ),
             )
             .timestamp(EventTimestamp::from_ticks(ticks))
         };
@@ -611,20 +606,15 @@ mod tests {
                 ThreadId::new(1),
                 EventSequence::new(sequence),
                 kind,
-                EventPayload::Runtime({
-                    let mut value = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap());
-                    value.worker_id = WorkerId::from_raw(1);
-                    value.type_id = None;
-                    value.subject_id = 1;
-                    value.related_id = 0;
-                    value.value_0 = match kind {
-                        EventKind::WorkerStarted => 1,
-                        EventKind::TaskPollFinished => 40,
-                        _ => 0,
-                    };
-                    value.value_1 = 0;
-                    value
-                }),
+                EventPayload::Runtime(
+                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                        .subject_id(1)
+                        .value_0(match kind {
+                            EventKind::WorkerStarted => 1,
+                            EventKind::TaskPollFinished => 40,
+                            _ => 0,
+                        }),
+                ),
             )
             .timestamp(EventTimestamp::from_ticks(ticks))
             .call_stack(stack.iter().copied().map(Address::new).collect())

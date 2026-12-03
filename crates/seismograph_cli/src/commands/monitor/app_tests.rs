@@ -125,7 +125,7 @@ fn allocation_address_search_accepts_decimal_and_prefixed_hexadecimal_only() {
 
 fn runtime_capture(runtime_ids: &[u64]) -> Box<CapturedSnapshot> {
     use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::recorder::{Policies, Policy};
 
@@ -137,16 +137,7 @@ fn runtime_capture(runtime_ids: &[u64]) -> Box<CapturedSnapshot> {
                 ThreadId::new(u64::try_from(index + 1).unwrap()),
                 EventSequence::new(1),
                 EventKind::WorkerStarted,
-                EventPayload::Runtime({
-                    let mut value = RuntimeEvent::new(RuntimeId::from_raw(*runtime_id).unwrap());
-                    value.worker_id = WorkerId::from_raw(1);
-                    value.type_id = None;
-                    value.subject_id = 0;
-                    value.related_id = 0;
-                    value.value_0 = 1;
-                    value.value_1 = 0;
-                    value
-                }),
+                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(*runtime_id).unwrap()).value_0(1)),
             )
             .timestamp(EventTimestamp::from_ticks(u64::try_from(index + 1).unwrap()))
         })
@@ -167,7 +158,7 @@ fn runtime_capture(runtime_ids: &[u64]) -> Box<CapturedSnapshot> {
 
 fn runtime_task_capture() -> Box<CapturedSnapshot> {
     use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::recorder::{Policies, Policy};
 
@@ -176,16 +167,12 @@ fn runtime_task_capture() -> Box<CapturedSnapshot> {
             ThreadId::new(1),
             EventSequence::new(sequence),
             kind,
-            EventPayload::Runtime({
-                let mut value = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap());
-                value.worker_id = WorkerId::from_raw(1);
-                value.type_id = None;
-                value.subject_id = if kind == EventKind::WorkerStarted { 0 } else { 7 };
-                value.related_id = 17;
-                value.value_0 = value_0;
-                value.value_1 = 0;
-                value
-            }),
+            EventPayload::Runtime(
+                RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                    .subject_id(if kind == EventKind::WorkerStarted { 0 } else { 7 })
+                    .related_id(17)
+                    .value_0(value_0),
+            ),
         )
         .timestamp(EventTimestamp::from_ticks(sequence * 10))
     };
@@ -369,7 +356,7 @@ fn sort_keys_cycle_each_navigation_table_and_reset_dependent_positions() {
     runtime.section = RuntimeSectionFocus::Workers;
     runtime.focus = RuntimeWorkersFocus::Asynchronous;
     assert!(handle_runtime_key(KeyCode::Char('}'), &mut runtime, None));
-    assert_eq!(runtime.asynchronous_worker_sort, RuntimeWorkerSort::WorkerId);
+    assert_eq!(runtime.asynchronous_worker_sort, RuntimeWorkerSort::ThreadId);
 
     let mut io = IoViewState {
         resource_selected: 4,

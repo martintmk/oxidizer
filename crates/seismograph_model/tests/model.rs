@@ -16,7 +16,7 @@ use seismograph::recorder::event::{
     Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
 };
 use seismograph::recorder::io::{IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
 use seismograph::recorder::thread::{ThreadId, ThreadLog};
 use seismograph::recorder::{Policies, Policy};
 use seismograph::snapshot::{DecodedSnapshot, SourceId, SourceSnapshot, Symbol};
@@ -499,22 +499,17 @@ fn address_reuse_does_not_join_unrelated_arc_histories() {
 
 #[test]
 fn overlapping_poll_and_blocking_execution_preserve_the_event_without_assigning_an_actor() {
-    let lifecycle = |ticks, kind, worker, task, duration| {
+    let lifecycle = |ticks, kind, _worker, task, duration| {
         event(
             1,
             ticks,
             ticks,
             kind,
-            EventPayload::Runtime({
-                let mut value = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap());
-                value.worker_id = WorkerId::from_raw(worker);
-                value.type_id = None;
-                value.subject_id = task;
-                value.related_id = 0;
-                value.value_0 = duration;
-                value.value_1 = 0;
-                value
-            }),
+            EventPayload::Runtime(
+                RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                    .subject_id(task)
+                    .value_0(duration),
+            ),
             &[],
         )
     };
@@ -556,22 +551,13 @@ fn overlapping_poll_and_blocking_execution_preserve_the_event_without_assigning_
 
 #[test]
 fn overlapping_actors_for_one_task_keep_numeric_lock_history_ambiguous() {
-    let lifecycle = |sequence, kind, worker, duration| {
+    let lifecycle = |sequence, kind, _worker, duration| {
         event(
             1,
             sequence,
             sequence,
             kind,
-            EventPayload::Runtime({
-                let mut value = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap());
-                value.worker_id = WorkerId::from_raw(worker);
-                value.type_id = None;
-                value.subject_id = 7;
-                value.related_id = 0;
-                value.value_0 = duration;
-                value.value_1 = 0;
-                value
-            }),
+            EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(7).value_0(duration)),
             &[],
         )
     };

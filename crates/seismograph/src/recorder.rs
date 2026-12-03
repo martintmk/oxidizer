@@ -4031,7 +4031,6 @@ mod tests {
                 EventKind::TaskSpawned,
                 runtime::RuntimeEvent {
                     runtime_id: runtime::RuntimeId::from_raw(1).unwrap(),
-                    worker_id: None,
                     type_id: runtime::TypeDescriptorId::from_raw(11),
                     subject_id: 1,
                     related_id: 0,
@@ -4048,7 +4047,6 @@ mod tests {
                     EventKind::TaskSpawned,
                     runtime::RuntimeEvent {
                         runtime_id: runtime::RuntimeId::from_raw(1).unwrap(),
-                        worker_id: None,
                         type_id: runtime::TypeDescriptorId::from_raw(12),
                         subject_id: 2,
                         related_id: 0,
@@ -4129,7 +4127,6 @@ mod tests {
                 EventKind::TaskPollStarted,
                 runtime::RuntimeEvent {
                     runtime_id,
-                    worker_id: None,
                     type_id: runtime::TypeDescriptorId::from_raw(11),
                     subject_id: 1,
                     related_id: 0,
@@ -4145,7 +4142,6 @@ mod tests {
                 EventKind::TaskSpawned,
                 runtime::RuntimeEvent {
                     runtime_id,
-                    worker_id: None,
                     type_id: runtime::TypeDescriptorId::from_raw(12),
                     subject_id: 2,
                     related_id: 0,
@@ -4403,7 +4399,6 @@ mod tests {
                     EventKind::TaskSpawned,
                     runtime::RuntimeEvent {
                         runtime_id: runtime::RuntimeId::from_raw(1).unwrap(),
-                        worker_id: None,
                         type_id: runtime::TypeDescriptorId::from_raw(subject_id + 10),
                         subject_id,
                         related_id: 0,

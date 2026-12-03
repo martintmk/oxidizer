@@ -1377,7 +1377,7 @@ mod tests {
         Address, Event, EventClock, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId,
     };
     use seismograph::recorder::io::{BufferId, IoEvent, IoOperationId, IoOutcome, IoResourceId, IoResourceKind};
-    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, WorkerId};
+    use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId};
     use seismograph::recorder::thread::{ThreadId, ThreadLog};
     use seismograph_rallocator::callers::{AddressLookup, AddressLookupFields};
 
@@ -1635,7 +1635,6 @@ mod tests {
                 EventKind::TaskPollStarted,
                 EventPayload::Runtime(
                     RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
-                        .worker_id(WorkerId::from_raw(2).unwrap())
                         .subject_id(10)
                         .value_0(25)
                         .value_1(1),
@@ -1648,7 +1647,6 @@ mod tests {
                 EventKind::TaskPollFinished,
                 EventPayload::Runtime(
                     RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
-                        .worker_id(WorkerId::from_raw(2).unwrap())
                         .subject_id(10)
                         .value_0(200)
                         .value_1(1),
@@ -1666,7 +1664,6 @@ mod tests {
                 EventKind::WorkerStarted,
                 EventPayload::Runtime(
                     RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
-                        .worker_id(WorkerId::from_raw(3).unwrap())
                         .subject_id(3)
                         .value_0(2)
                         .value_1(u64::from(u32::MAX)),
@@ -1691,7 +1688,6 @@ mod tests {
                 EventKind::TaskMaterialized,
                 EventPayload::Runtime(
                     RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
-                        .worker_id(WorkerId::from_raw(3).unwrap())
                         .subject_id(20)
                         .value_0(50)
                         .value_1(17),
@@ -1702,12 +1698,7 @@ mod tests {
                 3,
                 13,
                 EventKind::TaskCompleted,
-                EventPayload::Runtime(
-                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
-                        .worker_id(WorkerId::from_raw(3).unwrap())
-                        .subject_id(20)
-                        .value_0(300),
-                ),
+                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(20).value_0(300)),
                 &[],
             ),
         ]
@@ -1849,12 +1840,7 @@ mod tests {
                 1,
                 sequence,
                 kind,
-                EventPayload::Runtime(
-                    RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
-                        .worker_id(WorkerId::from_raw(1).unwrap())
-                        .subject_id(1)
-                        .value_0(value),
-                ),
+                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(1).value_0(value)),
                 &[],
             );
             event.timestamp = EventTimestamp::from_ticks(ticks);
@@ -3908,6 +3894,6 @@ mod tests {
             }));
         }
 
-        assert_eq!(stable_digest(&output), (698_461, 633_498_840_148_608_572));
+        assert_eq!(stable_digest(&output), (695_534, 18_345_124_100_552_815_768));
     }
 }

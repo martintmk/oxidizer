@@ -682,7 +682,7 @@ fn object_id(payload: EventPayload) -> Option<ObjectId> {
 
 #[cfg(test)]
 mod tests {
-    use seismograph::recorder::event::Event;
+    use seismograph::recorder::event::{Event, Events};
     use seismograph::recorder::runtime::{RuntimeId, TaskId};
     use seismograph::snapshot::DecodedSnapshot;
 
@@ -760,17 +760,24 @@ mod tests {
         let event = |sequence, kind, payload| {
             Event::new(ThreadId::new(1), EventSequence::new(sequence), kind, payload).timestamp(EventTimestamp::from_ticks(sequence))
         };
-        let mut snapshot = DecodedSnapshot::new();
-        snapshot.events.events = vec![
-            event(0, EventKind::Allocation, EventPayload::Object(ObjectId::new(1))),
-            event(
-                1,
-                EventKind::MutexAccess,
-                EventPayload::Runtime(seismograph::recorder::runtime::RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())),
-            ),
-            event(2, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(2))),
-        ];
-        let model = crate::Model::from_snapshot(snapshot).unwrap();
+        let model = crate::Model::from_snapshot({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.events = vec![
+                    event(0, EventKind::Allocation, EventPayload::Object(ObjectId::new(1))),
+                    event(
+                        1,
+                        EventKind::MutexAccess,
+                        EventPayload::Runtime(seismograph::recorder::runtime::RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())),
+                    ),
+                    event(2, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(2))),
+                ];
+                value
+            };
+            value
+        })
+        .unwrap();
         let actors = ActorIndex {
             facts: Vec::new(),
             by_event: vec![ActorSelection::UNASSIGNED; 3],
