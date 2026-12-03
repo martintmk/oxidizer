@@ -89,11 +89,7 @@ fn warmed_snapshot_capture_does_not_grow_backend_reservations() {
         return;
     }
     let _recording = RECORDING.lock().unwrap();
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.allocations = Policy::enabled();
-        updated
-    });
+    seismograph::recorder(Configuration::default().allocations(Policy::enabled()));
     let retained = vec![0x5a; 8192];
     let reservations = |state: Snapshot| (state.global.reserved_bytes, state.global.pagemap_reserved_bytes);
     for _ in 0..4 {
@@ -156,11 +152,7 @@ fn owners_created_off_remain_visible_and_only_participants_publish() {
     assert!(before.owners_complete);
     assert!(before.owners.iter().any(|owner| owner.leased && owner.observation.is_none()));
 
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.allocations = Policy::enabled();
-        updated
-    });
+    seismograph::recorder(Configuration::default().allocations(Policy::enabled()));
     let quiet = capture();
     // Thread names and ownership are learned only from contributors, not invented for quiet leases.
     assert!(
@@ -222,11 +214,7 @@ fn concurrent_collection_reads_published_copies_not_mutating_cores() {
     }
     let _recording = RECORDING.lock().unwrap();
     seismograph_rallocator::native::set_publication_enabled(true);
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.allocations = Policy::enabled();
-        updated
-    });
+    seismograph::recorder(Configuration::default().allocations(Policy::enabled()));
     let stop = Arc::new(AtomicU8::new(0));
     std::thread::scope(|scope| {
         // This guard must unwind before the scope waits for its workers.

@@ -277,11 +277,7 @@ mod tests {
     fn recording_gates_work_and_enabled_operations_emit_pairs() {
         let _test = TEST_LOCK.lock().unwrap();
         seismograph::recorder(Configuration::default());
-        let release = {
-            let mut constructed = SnapshotOptions::default();
-            constructed.event_buffers = seismograph::snapshot::EventBufferDisposition::Release;
-            constructed
-        };
+        let release = SnapshotOptions::default().event_buffers(seismograph::snapshot::EventBufferDisposition::Release);
         seismograph::snapshot(release).unwrap();
         let calls = AtomicUsize::new(0);
         let resource = Resource::new(IoResourceKind::File);
@@ -309,12 +305,11 @@ mod tests {
             (0, 0, 0, 0)
         );
 
-        seismograph::recorder({
-            let mut updated = Configuration::default();
-            updated.policies.io = Policy::enabled();
-            updated.event_capacity_per_thread = EventBufferCapacity::new(64);
-            updated
-        });
+        seismograph::recorder(
+            Configuration::default()
+                .io(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(64)),
+        );
         let resource = Resource::new(IoResourceKind::TcpStream);
         let operation = Operation::write_started(&resource, 8, BufferState::none);
         assert!(operation.was_recorded());
@@ -344,12 +339,11 @@ mod tests {
         );
         assert!(events[1].timestamp.ticks() >= events[0].timestamp.ticks());
 
-        seismograph::recorder({
-            let mut updated = Configuration::default();
-            updated.policies.io = Policy::default();
-            updated.event_capacity_per_thread = EventBufferCapacity::new(64);
-            updated
-        });
+        seismograph::recorder(
+            Configuration::default()
+                .io(Policy::default())
+                .event_capacity_per_thread(EventBufferCapacity::new(64)),
+        );
     }
 
     #[test]
@@ -388,12 +382,11 @@ mod tests {
     #[test]
     fn dropping_recorded_operation_emits_cancellation() {
         let _test = TEST_LOCK.lock().unwrap();
-        seismograph::recorder({
-            let mut updated = Configuration::default();
-            updated.policies.io = Policy::enabled();
-            updated.event_capacity_per_thread = EventBufferCapacity::new(64);
-            updated
-        });
+        seismograph::recorder(
+            Configuration::default()
+                .io(Policy::enabled())
+                .event_capacity_per_thread(EventBufferCapacity::new(64)),
+        );
         let resource = Resource::new(IoResourceKind::TcpListener);
 
         drop(Operation::read_started(&resource, 16, BufferState::none));

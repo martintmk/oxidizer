@@ -42,6 +42,29 @@ fn full_configuration_enables_every_policy_with_backtraces() {
 }
 
 #[test]
+fn configuration_sets_each_policy() {
+    let policy = Policy::enabled();
+    let configuration = Configuration::new()
+        .allocations(policy)
+        .general_events(policy)
+        .arc_dereferences(policy)
+        .runtime_tasks(policy)
+        .io(policy)
+        .cache(policy);
+
+    for configured in [
+        configuration.policies.allocations,
+        configuration.policies.general_events,
+        configuration.policies.arc_dereferences,
+        configuration.policies.runtime_tasks,
+        configuration.policies.io,
+        configuration.policies.cache,
+    ] {
+        assert_eq!(configured, policy);
+    }
+}
+
+#[test]
 fn partial_configuration_preserves_defaults_and_round_trips() {
     let input = json!({
         "general_events": {
@@ -54,15 +77,12 @@ fn partial_configuration_preserves_defaults_and_round_trips() {
     });
     let configuration: Configuration = serde_json::from_value(input).unwrap();
     let expected = Configuration::new()
-        .policies(
-            Policies::new()
-                .general_events(
-                    Policy::enabled()
-                        .capture_backtraces(true)
-                        .event_sampling(EventSampling::one_in(100).unwrap()),
-                )
-                .io(Policy::enabled()),
+        .general_events(
+            Policy::enabled()
+                .capture_backtraces(true)
+                .event_sampling(EventSampling::one_in(100).unwrap()),
         )
+        .io(Policy::enabled())
         .event_capacity_per_thread(EventBufferCapacity::new(128));
     assert_eq!(configuration, expected);
     insta::assert_json_snapshot!("partial_configuration", configuration);

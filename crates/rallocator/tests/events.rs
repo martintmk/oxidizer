@@ -24,11 +24,7 @@ struct Recording;
 
 impl Recording {
     fn start() -> Self {
-        seismograph::recorder({
-            let mut updated = Configuration::default();
-            updated.policies.allocations = Policy::enabled().capture_backtraces(true);
-            updated
-        });
+        seismograph::recorder(Configuration::default().allocations(Policy::enabled().capture_backtraces(true)));
         Self
     }
 }

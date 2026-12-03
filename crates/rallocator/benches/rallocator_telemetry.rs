@@ -34,12 +34,11 @@ fn benchmark(criterion: &mut Criterion) {
     let mut group = criterion.benchmark_group("rallocator_telemetry/allocation_pair_64");
     for (name, enabled) in [("events_off", false), ("events_on", true)] {
         // The minimum ring reaches steady-state overwrites during warmup.
-        seismograph::recorder({
-            let mut updated = Configuration::default();
-            updated.policies.allocations = if enabled { Policy::enabled() } else { Policy::default() };
-            updated.event_capacity_per_thread = EventBufferCapacity::new(64);
-            updated
-        });
+        seismograph::recorder(
+            Configuration::default()
+                .allocations(if enabled { Policy::enabled() } else { Policy::default() })
+                .event_capacity_per_thread(EventBufferCapacity::new(64)),
+        );
         group.bench_function(name, |bencher| bencher.iter(|| allocation_pair(&ALLOCATOR)));
     }
     group.finish();

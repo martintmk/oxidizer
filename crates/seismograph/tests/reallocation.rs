@@ -10,12 +10,11 @@ use seismograph::snapshot::{DecodedSnapshot, EventBufferDisposition, SnapshotOpt
 
 #[test]
 fn successful_resizes_keep_one_record_with_both_storage_endpoints() {
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.allocations = Policy::enabled();
-        updated.event_capacity_per_thread = EventBufferCapacity::new(64);
-        updated
-    });
+    seismograph::recorder(
+        Configuration::default()
+            .allocations(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(64)),
+    );
     let allocation = Allocation::new(
         AllocationId::new(17),
         EventThreadId::new(0),
@@ -46,12 +45,7 @@ fn successful_resizes_keep_one_record_with_both_storage_endpoints() {
         }))
     });
 
-    let capture = seismograph::snapshot({
-        let mut constructed = SnapshotOptions::default();
-        constructed.event_buffers = EventBufferDisposition::Stop;
-        constructed
-    })
-    .unwrap();
+    let capture = seismograph::snapshot(SnapshotOptions::default().event_buffers(EventBufferDisposition::Stop)).unwrap();
     let decoded = seismograph::snapshot::decode(capture.as_bytes()).unwrap();
 
     assert_eq!(
@@ -116,16 +110,11 @@ fn assert_invalid_format(bytes: &[u8]) {
 
 #[expect(clippy::unwrap_used, reason = "Test configuration and captures must be valid")]
 fn assert_stable_identity_sampling(allocation: Allocation, resize: Reallocation) {
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.allocations = {
-            let mut updated = Policy::enabled();
-            updated.event_sampling = EventSampling::one_in(2).unwrap();
-            updated
-        };
-        updated.event_capacity_per_thread = EventBufferCapacity::new(if cfg!(miri) { 64 } else { 512 });
-        updated
-    });
+    seismograph::recorder(
+        Configuration::default()
+            .allocations(Policy::enabled().event_sampling(EventSampling::one_in(2).unwrap()))
+            .event_capacity_per_thread(EventBufferCapacity::new(if cfg!(miri) { 64 } else { 512 })),
+    );
     let population = if cfg!(miri) { 16 } else { 128 };
     for id in 1..=population {
         let allocation_id = AllocationId::new(id);
@@ -154,12 +143,7 @@ fn assert_stable_identity_sampling(allocation: Allocation, resize: Reallocation)
             }))
         });
     }
-    let capture = seismograph::snapshot({
-        let mut constructed = SnapshotOptions::default();
-        constructed.event_buffers = EventBufferDisposition::Stop;
-        constructed
-    })
-    .unwrap();
+    let capture = seismograph::snapshot(SnapshotOptions::default().event_buffers(EventBufferDisposition::Stop)).unwrap();
     let events = seismograph::snapshot::decode(capture.as_bytes()).unwrap().events.events;
     assert!(!events.is_empty());
     for id in 1..=population {

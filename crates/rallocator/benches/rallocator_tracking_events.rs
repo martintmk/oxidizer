@@ -8,6 +8,6 @@ mod workloads;
 rallocator::rallocator!();
 
 fn main() {
-    seismograph::recorder({ let mut updated = seismograph::recorder::Configuration::default(); updated.allocations = { let mut updated = seismograph::recorder::Policy::default(); updated.enabled = true; updated }; updated });
+    seismograph::recorder(seismograph::recorder::Configuration::default().allocations(seismograph::recorder::Policy::enabled()));
     workloads::run("rallocator_tracking_events");
 }

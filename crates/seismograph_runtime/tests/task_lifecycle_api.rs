@@ -8,7 +8,7 @@
 use std::sync::Mutex;
 
 use seismograph::recorder::event::{Event, EventKind, EventTimestamp};
-use seismograph::recorder::{Configuration, Policies, Policy};
+use seismograph::recorder::{Configuration, Policy};
 use seismograph::snapshot::SnapshotOptions;
 use seismograph_runtime::{Runtime, TaskIdentity, TaskOutcome, TaskProperties};
 
@@ -19,7 +19,7 @@ fn identity() -> TaskIdentity {
 }
 
 fn enable_recording() {
-    seismograph::recorder(Configuration::new().policies(Policies::new().runtime_tasks(Policy::all(false))));
+    seismograph::recorder(Configuration::new().runtime_tasks(Policy::all(false)));
 }
 
 fn runtime_events(runtime: seismograph::recorder::runtime::RuntimeId) -> Vec<Event> {

@@ -114,11 +114,7 @@ mod tests {
     #[test]
     fn monitored_jobs_tolerate_missing_queue_and_execution_transitions() {
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        seismograph::recorder({
-            let mut updated = Configuration::default();
-            updated.policies.runtime_tasks = Policy::enabled();
-            updated
-        });
+        seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
         let runtime = Runtime::builder("blocking-job-transitions").build();
         let monitoring = runtime.blocking_task(TaskIdentity::from_location(std::panic::Location::caller()));
         let pool = JoinHandlePool::new(Shutdown::default());

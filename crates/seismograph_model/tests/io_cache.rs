@@ -24,20 +24,19 @@ fn io_event(kind: EventKind, operation: u64, resource: u64, timestamp: u64, byte
         ThreadId::new(u64::MAX),
         EventSequence::new(operation),
         kind,
-        EventPayload::Io({
-            let mut value = IoEvent::new(
+        EventPayload::Io(
+            IoEvent::new(
                 IoOperationId::from_raw(operation).unwrap(),
                 IoResourceId::from_raw(resource).unwrap(),
                 IoResourceKind::File,
                 IoOutcome::Pending,
-            );
-            value.buffer_id = BufferId::from_raw(u64::MAX);
-            value.requested_bytes = bytes;
-            value.completed_bytes = bytes;
-            value.buffer_len = u64::MAX;
-            value.buffer_span_count = u32::MAX;
-            value
-        }),
+            )
+            .buffer_id(BufferId::from_raw(u64::MAX).unwrap())
+            .requested_bytes(bytes)
+            .completed_bytes(bytes)
+            .buffer_len(u64::MAX)
+            .buffer_span_count(u32::MAX),
+        ),
     )
     .timestamp(EventTimestamp::from_ticks(timestamp))
     .call_stack(vec![Address::new(operation)])

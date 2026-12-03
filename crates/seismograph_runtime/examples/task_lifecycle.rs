@@ -7,11 +7,7 @@ use seismograph::recorder::{Configuration, Policy};
 use seismograph_runtime::{Runtime, TaskIdentity, TaskOutcome, TaskProperties};
 
 fn main() {
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.runtime_tasks = Policy::enabled();
-        updated
-    });
+    seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
 
     let runtime = Runtime::builder("task-flow").build();
 

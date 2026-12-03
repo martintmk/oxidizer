@@ -19,16 +19,7 @@ use seismograph::recorder::Configuration;
 rallocator::rallocator!();
 
 fn main() {
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.allocations = {
-            let mut updated = seismograph::recorder::Policy::default();
-            updated.enabled = true;
-            updated.capture_backtraces = true;
-            updated
-        };
-        updated
-    });
+    seismograph::recorder(Configuration::default().allocations(seismograph::recorder::Policy::enabled().capture_backtraces(true)));
 
     let workers: Vec<_> = (0..4)
         .map(|worker| std::thread::spawn(move || worker_allocations(worker)))

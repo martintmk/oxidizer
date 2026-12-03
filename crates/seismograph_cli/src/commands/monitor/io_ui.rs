@@ -527,8 +527,8 @@ mod tests {
                 ThreadId::new(7),
                 EventSequence::new(sequence),
                 kind,
-                EventPayload::Io({
-                    let mut value = IoEvent::new(
+                EventPayload::Io(
+                    IoEvent::new(
                         IoOperationId::from_raw(operation_id).unwrap(),
                         IoResourceId::from_raw(resource_id).unwrap(),
                         if resource_id == 1 {
@@ -537,18 +537,17 @@ mod tests {
                             IoResourceKind::TcpStream
                         },
                         outcome,
-                    );
-                    value.buffer_id = BufferId::from_raw(3);
-                    value.requested_bytes = 4_096;
-                    value.completed_bytes = if matches!(kind, EventKind::IoReadFinished | EventKind::IoWriteFinished) {
+                    )
+                    .buffer_id(BufferId::from_raw(3).unwrap())
+                    .requested_bytes(4_096)
+                    .completed_bytes(if matches!(kind, EventKind::IoReadFinished | EventKind::IoWriteFinished) {
                         2_048
                     } else {
                         0
-                    };
-                    value.buffer_len = 8_192;
-                    value.buffer_span_count = 2;
-                    value
-                }),
+                    })
+                    .buffer_len(8_192)
+                    .buffer_span_count(2),
+                ),
             )
             .timestamp(EventTimestamp::from_ticks(timestamp))
         };

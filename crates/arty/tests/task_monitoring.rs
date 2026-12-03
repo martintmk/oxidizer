@@ -42,11 +42,7 @@ struct RecordingGuard;
 
 impl RecordingGuard {
     fn start() -> Self {
-        seismograph::recorder({
-            let mut updated = seismograph::recorder::Configuration::default();
-            updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
-            updated
-        });
+        seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
         seismograph::recorder::clear_buffers().unwrap();
         Self
     }

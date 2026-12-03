@@ -82,11 +82,7 @@ impl Recording {
 
             let configuration = match self {
                 Self::Disabled => Configuration::default(),
-                Self::Enabled => {
-                    let mut updated = Configuration::default();
-                    updated.policies.general_events = Policy::enabled();
-                    updated
-                }
+                Self::Enabled => Configuration::default().general_events(Policy::enabled()),
             };
             seismograph::recorder(configuration);
         }

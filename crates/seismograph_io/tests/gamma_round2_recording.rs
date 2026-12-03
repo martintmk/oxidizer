@@ -13,12 +13,11 @@ use seismograph_io::{BufferId, BufferState, IoOutcome, IoResourceKind, Operation
 
 #[test]
 fn gamma_round2_io_pairs_keep_requests_completion_metadata_and_cancellation() {
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.io = Policy::enabled();
-        updated.event_capacity_per_thread = EventBufferCapacity::new(64);
-        updated
-    });
+    seismograph::recorder(
+        Configuration::default()
+            .io(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(64)),
+    );
     let resource = Resource::new(IoResourceKind::File);
     let buffer_id = BufferId::allocate();
     let calls = Cell::new(0);
@@ -38,12 +37,7 @@ fn gamma_round2_io_pairs_keep_requests_completion_metadata_and_cancellation() {
     let canceled = Operation::read_started(&resource, 71, BufferState::none);
     assert!(canceled.was_recorded());
     drop(canceled);
-    let bytes = seismograph::snapshot({
-        let mut constructed = SnapshotOptions::default();
-        constructed.event_buffers = EventBufferDisposition::Stop;
-        constructed
-    })
-    .unwrap();
+    let bytes = seismograph::snapshot(SnapshotOptions::default().event_buffers(EventBufferDisposition::Stop)).unwrap();
     let decoded = seismograph::snapshot::decode(bytes.as_bytes()).unwrap();
     let actual = decoded
         .events

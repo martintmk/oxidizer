@@ -111,11 +111,7 @@ mod tests {
     #[test]
     fn repeated_enqueue_keeps_the_original_monitoring_token() {
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        seismograph::recorder({
-            let mut updated = Configuration::default();
-            updated.policies.runtime_tasks = Policy::enabled();
-            updated
-        });
+        seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
         let runtime = Runtime::builder("repeated-enqueue").build();
         let options = SpawnOptions::new(&runtime, TaskIdentity::from_location(std::panic::Location::caller()), || {
             SpawnOptions::context(0, None)

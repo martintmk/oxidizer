@@ -24,11 +24,7 @@ fn only_the_last_logical_reference_records_a_drop() {
         ObjectId::from_ptr(Arc::as_ptr(&thread).cast::<()>()),
         ObjectId::from_ptr(Arc::as_ptr(&aliased).cast::<()>()),
     ];
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.general_events = Policy::enabled();
-        updated
-    });
+    seismograph::recorder(Configuration::default().general_events(Policy::enabled()));
 
     drop(process.clone());
     drop(thread.clone());

@@ -642,9 +642,9 @@ fn connected_response_with_guard(request: &Request) -> ConnectedResponse {
                 };
             };
             ConnectedResponse {
-                response: snapshot_response(crate::snapshot(crate::snapshot::SnapshotOptions {
-                    event_buffers: crate::snapshot::EventBufferDisposition::Stop,
-                })),
+                response: snapshot_response(crate::snapshot(
+                    crate::snapshot::SnapshotOptions::new().event_buffers(crate::snapshot::EventBufferDisposition::Stop),
+                )),
                 _snapshot_guard: Some(guard),
             }
         }
@@ -670,9 +670,8 @@ fn connected_response_with_guard(request: &Request) -> ConnectedResponse {
         },
         Request::SetCacheRecording(policy) => {
             let configuration = crate::recorder::configuration();
-            let policies = configuration.policies.cache(recorder_policy(*policy));
             ConnectedResponse {
-                response: crate::recorder::try_configure(configuration.policies(policies))
+                response: crate::recorder::try_configure(configuration.cache(recorder_policy(*policy)))
                     .map_or_else(|error| Response::Error(error.to_string()), |()| Response::Acknowledged),
                 _snapshot_guard: None,
             }
@@ -690,7 +689,9 @@ fn connected_response_with_guard(request: &Request) -> ConnectedResponse {
                 EventBufferDisposition::Release => crate::snapshot::EventBufferDisposition::Release,
             };
             ConnectedResponse {
-                response: snapshot_response(crate::snapshot(crate::snapshot::SnapshotOptions { event_buffers })),
+                response: snapshot_response(crate::snapshot(
+                    crate::snapshot::SnapshotOptions::new().event_buffers(event_buffers),
+                )),
                 _snapshot_guard: Some(guard),
             }
         }
@@ -718,15 +719,12 @@ fn apply_recording_configuration(configuration: RecordingConfiguration) -> Resul
     );
     crate::recorder::try_configure(
         crate::recorder::Configuration::new()
-            .policies(
-                crate::recorder::Policies::new()
-                    .allocations(recorder_policy(configuration.allocations))
-                    .general_events(recorder_policy(configuration.general_events))
-                    .arc_dereferences(recorder_policy(configuration.arc_dereferences))
-                    .runtime_tasks(recorder_policy(configuration.runtime_tasks))
-                    .io(recorder_policy(configuration.io))
-                    .cache(recorder_policy(configuration.cache)),
-            )
+            .allocations(recorder_policy(configuration.allocations))
+            .general_events(recorder_policy(configuration.general_events))
+            .arc_dereferences(recorder_policy(configuration.arc_dereferences))
+            .runtime_tasks(recorder_policy(configuration.runtime_tasks))
+            .io(recorder_policy(configuration.io))
+            .cache(recorder_policy(configuration.cache))
             .event_capacity_per_thread(event_capacity_per_thread),
     )
 }
@@ -1132,12 +1130,13 @@ mod tests {
     #[test]
     fn connected_activity_reports_live_threads_without_snapshot_capture() {
         use crate::recorder::event::{EventClass, EventKind, ObjectId, Record};
-        use crate::recorder::{Configuration, EventBufferCapacity, Policies, Policy};
+        use crate::recorder::{Configuration, EventBufferCapacity, Policy};
 
         let _test = crate::recorder::TEST_LOCK.lock().unwrap();
         crate::recorder::configure(
             Configuration::new()
-                .policies(Policies::new().general_events(Policy::enabled()).cache(Policy::enabled()))
+                .general_events(Policy::enabled())
+                .cache(Policy::enabled())
                 .event_capacity_per_thread(EventBufferCapacity::new(64)),
         );
         crate::recorder::clear_buffers().unwrap();
@@ -1443,14 +1442,11 @@ mod tests {
         policy: seismograph_protocol::message::RecordingPolicy,
     ) -> (crate::recorder::Configuration, crate::recorder::Configuration) {
         let current = crate::recorder::configuration();
-        let previous = current.policies(current.policies.cache(crate::recorder::Policy::default()));
+        let previous = current.cache(crate::recorder::Policy::default());
         crate::recorder::configure(previous);
         seismograph_protocol::write_request(stream, 2, &Request::SetCacheRecording(policy)).unwrap();
         assert_eq!(seismograph_protocol::read_response(stream).unwrap(), (2, Response::Acknowledged));
-        (
-            crate::recorder::configuration(),
-            previous.policies(previous.policies.cache(recorder_policy(policy))),
-        )
+        (crate::recorder::configuration(), previous.cache(recorder_policy(policy)))
     }
 
     #[test]
@@ -1732,10 +1728,11 @@ mod tests {
     #[test]
     fn lifecycle_commands_preserve_capture_and_do_not_restart_recording() {
         use crate::recorder::event::{EventKind, ObjectId, Record};
-        use crate::recorder::{Configuration, EventBufferCapacity, Policies, Policy};
+        use crate::recorder::{Configuration, EventBufferCapacity, Policy};
         let _test = crate::recorder::TEST_LOCK.lock().unwrap();
         let configuration = Configuration::new()
-            .policies(Policies::new().general_events(Policy::enabled()).cache(Policy::enabled()))
+            .general_events(Policy::enabled())
+            .cache(Policy::enabled())
             .event_capacity_per_thread(EventBufferCapacity::new(64));
         crate::recorder::configure(configuration);
         crate::record(crate::recorder::event::EventClass::General, || {
@@ -1751,7 +1748,7 @@ mod tests {
         assert_eq!(decoded.events.events.len(), 1);
         assert_eq!(
             crate::recorder::configuration(),
-            configuration.policies(configuration.policies.general_events(Policy::default()).cache(Policy::default()))
+            configuration.general_events(Policy::default()).cache(Policy::default())
         );
         crate::recorder::configure(Configuration::default());
     }

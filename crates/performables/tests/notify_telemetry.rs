@@ -23,11 +23,7 @@ fn notifications_have_distinct_stable_events_and_live_recording() {
     let mut wait = pin!(notify.wait_async());
     let mut cx = Context::from_waker(Waker::noop());
     assert!(wait.as_mut().poll(&mut cx).is_pending());
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.general_events = Policy::enabled();
-        updated
-    });
+    seismograph::recorder(Configuration::default().general_events(Policy::enabled()));
     notify.notify_one();
     assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(()));
     let mut pending = notify.wait_async();
@@ -67,11 +63,7 @@ impl Wake for ReentrantWait {
 fn reentrant_delivery_records_signal_before_access() {
     let notify = Arc::new(Notify::<Async>::new());
     let id = ObjectId::from_ptr(Arc::as_ptr(&notify).cast::<()>());
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.general_events = Policy::enabled();
-        updated
-    });
+    seismograph::recorder(Configuration::default().general_events(Policy::enabled()));
     let wait = Arc::new(ReentrantWait(Mutex::new(Box::pin({
         let notify = Arc::clone(&notify);
         async move { notify.wait_async().await }

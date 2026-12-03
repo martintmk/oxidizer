@@ -331,12 +331,11 @@ mod fetch_and_promote_tests {
     fn gamma_round2_duplicate_refresh_records_each_suppression_without_starting_a_background_task() {
         use seismograph::recorder::event::EventKind;
 
-        seismograph::recorder({
-            let mut updated = seismograph::recorder::Configuration::default();
-            updated.policies.cache = seismograph::recorder::Policy::enabled();
-            updated.event_capacity_per_thread = seismograph::recorder::EventBufferCapacity::new(1024);
-            updated
-        });
+        seismograph::recorder(
+            seismograph::recorder::Configuration::default()
+                .cache(seismograph::recorder::Policy::enabled())
+                .event_capacity_per_thread(seismograph::recorder::EventBufferCapacity::new(1024)),
+        );
         let count = || {
             let owner = seismograph::recorder::thread_id();
             seismograph::snapshot::decode(

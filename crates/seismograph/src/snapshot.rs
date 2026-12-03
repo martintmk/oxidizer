@@ -1175,9 +1175,7 @@ mod tests {
         for duration in [Duration::ZERO, Duration::from_nanos(37), Duration::MAX] {
             let calls = std::cell::RefCell::new(Vec::new());
             let decoded = prepare_snapshot_with(
-                SnapshotOptions {
-                    event_buffers: EventBufferDisposition::Clear,
-                },
+                SnapshotOptions::new().event_buffers(EventBufferDisposition::Clear),
                 |disposition| {
                     assert_eq!(disposition, EventBufferDisposition::Clear);
                     calls.borrow_mut().push("record");
@@ -1209,9 +1207,7 @@ mod tests {
     fn november_snapshot_preparation_propagates_recording_and_source_errors_before_duration_observation() {
         for fail_recording in [false, true] {
             let error = prepare_snapshot_with(
-                SnapshotOptions {
-                    event_buffers: EventBufferDisposition::Clear,
-                },
+                SnapshotOptions::new().event_buffers(EventBufferDisposition::Clear),
                 |_| {
                     if fail_recording {
                         Err(Error::new("recording refused"))
@@ -1641,10 +1637,7 @@ mod tests {
         register_source(&TEST_SOURCE);
         register_source(&TEST_SOURCE);
         let configuration = recorder::test_configuration();
-        recorder::configure(configuration.policies(configuration.policies.arc_dereferences(recorder::Policy {
-            enabled: true,
-            ..Default::default()
-        })));
+        recorder::configure(configuration.arc_dereferences(recorder::Policy::enabled()));
         crate::record(recorder::event::EventClass::ArcDereference, || {
             Some(recorder::event::Record::object(EventKind::ArcDeref, ObjectId::new(42)))
         });
@@ -2444,15 +2437,10 @@ mod tests {
     fn gamma_round2_snapshot_duration_is_exact_and_recorder_failure_is_propagated() {
         assert_eq!(snapshot_duration_nanos(Duration::from_nanos(37)), 37);
         assert_eq!(snapshot_duration_nanos(Duration::MAX), u64::MAX);
-        let error = snapshot_with_recording(
-            SnapshotOptions {
-                event_buffers: EventBufferDisposition::Clear,
-            },
-            |disposition| {
-                assert_eq!(disposition, EventBufferDisposition::Clear);
-                Err(Error::new("scripted recorder failure"))
-            },
-        )
+        let error = snapshot_with_recording(SnapshotOptions::new().event_buffers(EventBufferDisposition::Clear), |disposition| {
+            assert_eq!(disposition, EventBufferDisposition::Clear);
+            Err(Error::new("scripted recorder failure"))
+        })
         .err()
         .unwrap();
         assert_eq!(error.to_string(), "scripted recorder failure");

@@ -26,10 +26,9 @@
 //!
 //! ```rust
 //! use seismograph::recorder::event::{EventClass, EventKind, ObjectId, Record};
-//! use seismograph::recorder::{Configuration, Policies, Policy};
+//! use seismograph::recorder::{Configuration, Policy};
 //!
-//! let configuration =
-//!     Configuration::new().policies(Policies::new().general_events(Policy::enabled()));
+//! let configuration = Configuration::new().general_events(Policy::enabled());
 //! seismograph::recorder(configuration);
 //!
 //! // Run application code that uses instrumented libraries.

@@ -1567,40 +1567,38 @@ mod tests {
                 1,
                 14,
                 EventKind::IoReadStarted,
-                EventPayload::Io({
-                    let mut value = IoEvent::new(
+                EventPayload::Io(
+                    IoEvent::new(
                         IoOperationId::from_raw(1).unwrap(),
                         IoResourceId::from_raw(2).unwrap(),
                         IoResourceKind::File,
                         IoOutcome::Pending,
-                    );
-                    value.buffer_id = BufferId::from_raw(3);
-                    value.requested_bytes = 4_096;
-                    value.completed_bytes = 0;
-                    value.buffer_len = 8_192;
-                    value.buffer_span_count = 2;
-                    value
-                }),
+                    )
+                    .buffer_id(BufferId::from_raw(3).unwrap())
+                    .requested_bytes(4_096)
+                    .completed_bytes(0)
+                    .buffer_len(8_192)
+                    .buffer_span_count(2),
+                ),
                 &[],
             ),
             runtime_event(
                 1,
                 15,
                 EventKind::IoReadFinished,
-                EventPayload::Io({
-                    let mut value = IoEvent::new(
+                EventPayload::Io(
+                    IoEvent::new(
                         IoOperationId::from_raw(1).unwrap(),
                         IoResourceId::from_raw(2).unwrap(),
                         IoResourceKind::File,
                         IoOutcome::Success,
-                    );
-                    value.buffer_id = BufferId::from_raw(3);
-                    value.requested_bytes = 4_096;
-                    value.completed_bytes = 2_048;
-                    value.buffer_len = 10_240;
-                    value.buffer_span_count = 3;
-                    value
-                }),
+                    )
+                    .buffer_id(BufferId::from_raw(3).unwrap())
+                    .requested_bytes(4_096)
+                    .completed_bytes(2_048)
+                    .buffer_len(10_240)
+                    .buffer_span_count(3),
+                ),
                 &[],
             ),
             runtime_event(

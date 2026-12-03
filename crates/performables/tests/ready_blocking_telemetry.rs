@@ -136,12 +136,11 @@ fn blocking_send_contention() {
 
 #[test]
 fn ready_operations_and_blocking_handoffs_preserve_events() {
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.general_events = Policy::enabled();
-        updated.event_capacity_per_thread = EventBufferCapacity::new(256);
-        updated
-    });
+    seismograph::recorder(
+        Configuration::default()
+            .general_events(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(256)),
+    );
     ready_events();
     blocking_send_contention();
     seismograph::recorder(Configuration::default());

@@ -387,18 +387,12 @@ mod tests {
                 let mut updated = Events::default();
                 updated.total_events = 6;
                 updated.threads = vec![
-                    {
-                        let mut updated = seismograph::recorder::thread::ThreadLog::new(ThreadId::new(1));
-                        updated.name = "owner".into();
-                        updated.total_events = 3;
-                        updated
-                    },
-                    {
-                        let mut updated = seismograph::recorder::thread::ThreadLog::new(ThreadId::new(2));
-                        updated.name = "remote".into();
-                        updated.total_events = 3;
-                        updated
-                    },
+                    seismograph::recorder::thread::ThreadLog::new(ThreadId::new(1))
+                        .name("owner")
+                        .total_events(3),
+                    seismograph::recorder::thread::ThreadLog::new(ThreadId::new(2))
+                        .name("remote")
+                        .total_events(3),
                 ];
                 updated.events = operations
                     .into_iter()

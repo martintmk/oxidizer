@@ -525,16 +525,15 @@ mod tests {
         use thread_aware::ThreadAware as _;
 
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        seismograph::recorder({
-            let mut updated = seismograph::recorder::Configuration::default();
-            updated.policies.general_events = seismograph::recorder::Policy::enabled();
-            updated.event_capacity_per_thread = if cfg!(miri) {
-                EventBufferCapacity::new(64)
-            } else {
-                EventBufferCapacity::default()
-            };
-            updated
-        });
+        seismograph::recorder(
+            seismograph::recorder::Configuration::default()
+                .general_events(seismograph::recorder::Policy::enabled())
+                .event_capacity_per_thread(if cfg!(miri) {
+                    EventBufferCapacity::new(64)
+                } else {
+                    EventBufferCapacity::default()
+                }),
+        );
         let (commands, receiver) = command_channel();
         let worker = test_worker(
             (commands, receiver),

@@ -507,20 +507,19 @@ fn io_and_cache_operation_navigation_preserves_nonzero_rows() {
             ThreadId::new(1),
             EventSequence::new(sequence),
             kind,
-            EventPayload::Io({
-                let mut value = IoEvent::new(
+            EventPayload::Io(
+                IoEvent::new(
                     IoOperationId::from_raw(operation_id).unwrap(),
                     IoResourceId::from_raw(1).unwrap(),
                     IoResourceKind::File,
                     outcome,
-                );
-                value.buffer_id = BufferId::from_raw(1);
-                value.requested_bytes = 8;
-                value.completed_bytes = if matches!(kind, EventKind::IoReadFinished) { 8 } else { 0 };
-                value.buffer_len = 8;
-                value.buffer_span_count = 1;
-                value
-            }),
+                )
+                .buffer_id(BufferId::from_raw(1).unwrap())
+                .requested_bytes(8)
+                .completed_bytes(if matches!(kind, EventKind::IoReadFinished) { 8 } else { 0 })
+                .buffer_len(8)
+                .buffer_span_count(1),
+            ),
         )
         .timestamp(EventTimestamp::from_ticks(sequence))
     };

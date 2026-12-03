@@ -63,10 +63,8 @@
 //! use seismograph_runtime::{Runtime, TaskIdentity, TaskOutcome, TaskProperties};
 //!
 //! seismograph::recorder(
-//!     seismograph::recorder::Configuration::new().policies(
-//!         seismograph::recorder::Policies::new()
-//!             .runtime_tasks(seismograph::recorder::Policy::all(false)),
-//!     ),
+//!     seismograph::recorder::Configuration::new()
+//!         .runtime_tasks(seismograph::recorder::Policy::all(false)),
 //! );
 //! let runtime = Runtime::builder("primary").build();
 //! let identity = TaskIdentity::from_location(std::panic::Location::caller());

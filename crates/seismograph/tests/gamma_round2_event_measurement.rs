@@ -9,12 +9,11 @@ use seismograph::snapshot::{EventBufferDisposition, SnapshotOptions};
 
 #[test]
 fn gamma_round2_numeric_records_keep_the_requested_measurement_and_object() {
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.general_events = Policy::enabled();
-        updated.event_capacity_per_thread = EventBufferCapacity::new(64);
-        updated
-    });
+    seismograph::recorder(
+        Configuration::default()
+            .general_events(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(64)),
+    );
     for (object, measurement) in [(31, 0), (37, 0x0102_0304_0506_0708), (41, u64::MAX)] {
         seismograph::record(EventClass::General, || {
             Some(Record::object_measurement(
@@ -24,12 +23,7 @@ fn gamma_round2_numeric_records_keep_the_requested_measurement_and_object() {
             ))
         });
     }
-    let bytes = seismograph::snapshot({
-        let mut constructed = SnapshotOptions::default();
-        constructed.event_buffers = EventBufferDisposition::Stop;
-        constructed
-    })
-    .unwrap();
+    let bytes = seismograph::snapshot(SnapshotOptions::default().event_buffers(EventBufferDisposition::Stop)).unwrap();
     let decoded = seismograph::snapshot::decode(bytes.as_bytes()).unwrap();
     let values = decoded
         .events

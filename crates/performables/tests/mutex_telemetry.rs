@@ -18,12 +18,11 @@ fn enabling_recording_while_held_preserves_poison_and_release_events() {
     let mutex = Box::new(Mutex::<u64>::new(7));
     let id = ObjectId::from_ptr(std::ptr::from_ref(&*mutex).cast::<()>());
     let guard = mutex.lock();
-    seismograph::recorder({
-        let mut updated = Configuration::default();
-        updated.policies.general_events = Policy::enabled();
-        updated.event_capacity_per_thread = EventBufferCapacity::new(64);
-        updated
-    });
+    seismograph::recorder(
+        Configuration::default()
+            .general_events(Policy::enabled())
+            .event_capacity_per_thread(EventBufferCapacity::new(64)),
+    );
     catch_unwind(AssertUnwindSafe(move || {
         let _held = guard;
         panic!("unwind after recording is enabled");

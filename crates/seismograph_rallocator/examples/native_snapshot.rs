@@ -24,16 +24,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .map_or_else(|| std::path::PathBuf::from("native-demo.seismograph"), std::path::PathBuf::from);
     seismograph::snapshot::register_source(&SOURCE);
-    seismograph::recorder({
-        let mut updated = seismograph::recorder::Configuration::default();
-        updated.policies.allocations = {
-            let mut updated = seismograph::recorder::Policy::default();
-            updated.enabled = true;
-            updated.capture_backtraces = true;
-            updated
-        };
-        updated
-    });
+    seismograph::recorder(
+        seismograph::recorder::Configuration::default().allocations(seismograph::recorder::Policy::enabled().capture_backtraces(true)),
+    );
     operation(0x4000, false);
     std::thread::Builder::new()
         .name("demo-returner".into())

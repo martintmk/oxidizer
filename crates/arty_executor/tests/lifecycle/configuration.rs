@@ -102,11 +102,7 @@ fn task_created_without_monitoring_emits_poll_events_after_recording_starts() {
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
     let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
     executor.tasks().task(identity, std::future::ready(())).register(DiscardCompletion);
-    seismograph::recorder({
-        let mut updated = seismograph::recorder::Configuration::default();
-        updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
-        updated
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
 
     let _ = executor.execute_cycle();
 
@@ -138,11 +134,7 @@ fn task_created_without_monitoring_does_not_retain_shutdown_state() {
         .tasks()
         .task(identity, std::future::pending::<()>())
         .register(DiscardCompletion);
-    seismograph::recorder({
-        let mut updated = seismograph::recorder::Configuration::default();
-        updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
-        updated
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
 
     let _ = executor.execute_cycle();
     executor.shutdown().trigger(ShutdownCause::default());
@@ -167,11 +159,7 @@ fn task_created_without_monitoring_does_not_retain_shutdown_state() {
 #[test]
 fn silent_poll_discards_ready_timestamp_before_recording_resumes() {
     let _recording = RECORDING.lock().unwrap();
-    seismograph::recorder({
-        let mut updated = seismograph::recorder::Configuration::default();
-        updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
-        updated
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let runtime = seismograph_runtime::Runtime::builder("silent-ready-discard").build();
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
     let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
@@ -205,11 +193,7 @@ fn silent_poll_discards_ready_timestamp_before_recording_resumes() {
     captured.borrow().as_ref().unwrap().wake_by_ref();
     seismograph::recorder(seismograph::recorder::Configuration::default());
     let _ = executor.execute_cycle();
-    seismograph::recorder({
-        let mut updated = seismograph::recorder::Configuration::default();
-        updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
-        updated
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let _ = executor.execute_cycle();
 
     let ready_events = seismograph::recorder::current_thread_events()
@@ -227,11 +211,7 @@ fn silent_poll_discards_ready_timestamp_before_recording_resumes() {
 #[test]
 fn monitored_task_emits_cancellation_after_recording_stops_and_resumes() {
     let _recording = RECORDING.lock().unwrap();
-    seismograph::recorder({
-        let mut updated = seismograph::recorder::Configuration::default();
-        updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
-        updated
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let runtime = seismograph_runtime::Runtime::builder("recording-toggle-cancellation").build();
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
     let mut task = runtime.async_task(identity).unwrap();
@@ -261,11 +241,7 @@ fn monitored_task_emits_cancellation_after_recording_stops_and_resumes() {
 
     seismograph::recorder(seismograph::recorder::Configuration::default());
     let _ = executor.execute_cycle();
-    seismograph::recorder({
-        let mut updated = seismograph::recorder::Configuration::default();
-        updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
-        updated
-    });
+    seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
     let _ = executor.execute_cycle();
     executor.shutdown().trigger(ShutdownCause::default());
     let _ = executor.execute_cycle();
@@ -294,11 +270,7 @@ fn late_recorded_task_panics_use_the_runtime_backtrace_policy() {
             .tasks()
             .task(identity, async { panic!("late recorded panic") })
             .register(DiscardCompletion);
-        seismograph::recorder({
-            let mut updated = seismograph::recorder::Configuration::default();
-            updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
-            updated
-        });
+        seismograph::recorder(seismograph::recorder::Configuration::default().runtime_tasks(seismograph::recorder::Policy::enabled()));
 
         let _ = executor.execute_cycle();
 

@@ -457,11 +457,7 @@ mod tests {
         signal.capture_ready();
         assert_eq!(signal.take_ready(), None);
 
-        seismograph::recorder({
-            let mut updated = Configuration::default();
-            updated.policies.runtime_tasks = Policy::enabled();
-            updated
-        });
+        seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
         let before = EventTimestamp::now();
         signal.wake();
         let ready_at = signal.take_ready().unwrap();

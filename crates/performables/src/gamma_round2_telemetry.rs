@@ -8,16 +8,15 @@ pub(crate) fn enable_recording() {
 
     // Reconfiguring capacity restarts the process-wide session and can drop another test's events.
     INITIALIZE.call_once(|| {
-        seismograph::recorder({
-            let mut updated = seismograph::recorder::Configuration::default();
-            updated.policies.general_events = seismograph::recorder::Policy::enabled();
-            updated.event_capacity_per_thread = if cfg!(miri) {
-                seismograph::recorder::EventBufferCapacity::new(64)
-            } else {
-                seismograph::recorder::EventBufferCapacity::default()
-            };
-            updated
-        });
+        seismograph::recorder(
+            seismograph::recorder::Configuration::default()
+                .general_events(seismograph::recorder::Policy::enabled())
+                .event_capacity_per_thread(if cfg!(miri) {
+                    seismograph::recorder::EventBufferCapacity::new(64)
+                } else {
+                    seismograph::recorder::EventBufferCapacity::default()
+                }),
+        );
     });
 }
 
