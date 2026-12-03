@@ -919,16 +919,13 @@ mod tests {
     fn frame_formatting_preserves_unknown_names_and_line_only_locations() {
         let snapshot = super::super::snapshot::prepare({
             let mut value = DecodedSnapshot::new();
-            value.symbols = vec![
-                Symbol::new(Address::new(1)),
-                {
-                    let mut value = Symbol::new(Address::new(2));
-                    value.name = Some("app::line".into());
-                    value.filename = Some("src/line.rs".into());
-                    value.line = Some(19);
-                    value
-                },
-            ];
+            value.symbols = vec![Symbol::new(Address::new(1)), {
+                let mut value = Symbol::new(Address::new(2));
+                value.name = Some("app::line".into());
+                value.filename = Some("src/line.rs".into());
+                value.line = Some(19);
+                value
+            }];
             value
         })
         .unwrap();
