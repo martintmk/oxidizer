@@ -45,11 +45,12 @@ mod tests {
     fn with_workload(instance: &str, inspect: impl FnOnce(&Monitor)) {
         let _session = SESSION.lock().unwrap();
         let monitor = Monitor::builder().name(NAME).instance(instance).start().unwrap();
-        seismograph::recorder(Configuration {
-            general_events: Policy::all(true),
-            arc_dereferences: Policy::all(true),
-            event_capacity_per_thread: EventBufferCapacity::new(4_096),
-            ..Default::default()
+        seismograph::recorder({
+            let mut updated = Configuration::default();
+            updated.policies.general_events = Policy::enabled().capture_backtraces(true);
+            updated.policies.arc_dereferences = Policy::enabled().capture_backtraces(true);
+            updated.event_capacity_per_thread = EventBufferCapacity::new(4_096);
+            updated
         });
         let stop = AtomicBool::new(false);
         let counter = Mutex::<u64>::new(0);

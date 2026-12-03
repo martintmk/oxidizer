@@ -143,7 +143,7 @@ fn gamma_survivor_headers_and_sources_preserve_distinct_fields() {
     source(&mut bytes, 23, b"second", &[2, 4]);
     let bytes = finish(bytes);
     let decoded = decode(&bytes).unwrap();
-    assert_eq!(decoded.capture_duration_nanos, 0x0807_0605_0403_0201);
+    assert_eq!(decoded.capture_duration, std::time::Duration::from_nanos(0x0807_0605_0403_0201));
     assert_eq!((decoded.events.total_events, decoded.events.lost_events), (29, 11));
     assert_eq!(decoded.events.threads[0].thread_id.get(), 0x102);
     assert_eq!(decoded.events.threads[0].name, "λab");

@@ -68,47 +68,42 @@ fn runtime_event(
         | EventKind::BlockingTaskPanicked => (0, value_0, value_1),
         _ => (related, value_0, value_1),
     };
-    Event {
-        thread_id: ThreadId::new(thread),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(timestamp),
+    Event::new(
+        ThreadId::new(thread),
+        EventSequence::new(sequence),
         kind,
-        payload: EventPayload::Runtime(RuntimeEvent {
-            runtime_id: RuntimeId::from_raw(runtime).unwrap(),
-            worker_id: worker.and_then(WorkerId::from_raw),
-            type_id,
-            subject_id: task,
-            related_id,
-            value_0,
-            value_1,
+        EventPayload::Runtime({
+            let mut value = RuntimeEvent::new(RuntimeId::from_raw(runtime).unwrap());
+            value.worker_id = worker.and_then(WorkerId::from_raw);
+            value.type_id = type_id;
+            value.subject_id = task;
+            value.related_id = related_id;
+            value.value_0 = value_0;
+            value.value_1 = value_1;
+            value
         }),
-        call_stack: vec![],
-    }
+    )
+    .timestamp(EventTimestamp::from_ticks(timestamp))
 }
 
 fn ordinary_event(thread: u64, sequence: u64, timestamp: u64, object: u64) -> Event {
-    Event {
-        thread_id: ThreadId::new(thread),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(timestamp),
-        kind: EventKind::CacheHit,
-        payload: EventPayload::Numeric(NumericEvent {
-            object_id: ObjectId::new(object),
-            value: object,
-        }),
-        call_stack: vec![],
-    }
+    Event::new(
+        ThreadId::new(thread),
+        EventSequence::new(sequence),
+        EventKind::CacheHit,
+        EventPayload::Numeric(NumericEvent::new(ObjectId::new(object)).value(object)),
+    )
+    .timestamp(EventTimestamp::from_ticks(timestamp))
 }
 
 fn operation_event(thread: u64, sequence: u64, timestamp: u64, kind: EventKind, object: u64) -> Event {
-    Event {
-        thread_id: ThreadId::new(thread),
-        sequence: EventSequence::new(sequence),
-        timestamp: EventTimestamp::from_ticks(timestamp),
+    Event::new(
+        ThreadId::new(thread),
+        EventSequence::new(sequence),
         kind,
-        payload: EventPayload::Object(ObjectId::new(object)),
-        call_stack: vec![],
-    }
+        EventPayload::Object(ObjectId::new(object)),
+    )
+    .timestamp(EventTimestamp::from_ticks(timestamp))
 }
 
 fn poll_events(thread: u64, task: u64, durations: &[u64]) -> Vec<Event> {
@@ -146,17 +141,16 @@ fn poll_events(thread: u64, task: u64, durations: &[u64]) -> Vec<Event> {
 }
 
 fn snapshot(events: Vec<Event>) -> DecodedSnapshot {
-    DecodedSnapshot {
-        events: Events {
-            total_events: u64::try_from(events.len()).unwrap(),
-            recording: Policies {
-                runtime_tasks: Policy::all(false),
-                ..Policies::default()
-            },
-            events,
-            ..Events::default()
-        },
-        ..DecodedSnapshot::default()
+    {
+        let mut value = DecodedSnapshot::new();
+        value.events = {
+            let mut value = Events::new();
+            value.total_events = u64::try_from(events.len()).unwrap();
+            value.recording = Policies::new().runtime_tasks(Policy::all(false));
+            value.events = events;
+            value
+        };
+        value
     }
 }
 
@@ -1312,12 +1306,10 @@ fn source_metadata_is_authoritative_and_known_zero_and_unassigned_work_are_prese
     ]);
     input.sources.push(encode_source(&source_snapshot).unwrap());
     input.events.events.last_mut().unwrap().call_stack.push(Address::new(1));
-    input.symbols.push(Symbol {
-        address: Address::new(1),
-        name: Some("example::clone".into()),
-        filename: None,
-        line: None,
-        column: None,
+    input.symbols.push({
+        let mut value = Symbol::new(Address::new(1));
+        value.name = Some("example::clone".into());
+        value
     });
 
     let model = Model::from_snapshot(input).unwrap();
@@ -1696,6 +1688,7 @@ fn encode_source(snapshot: &Snapshot) -> Result<SourceSnapshot, &'static str> {
             BacktraceCapture::Configured => 1,
             BacktraceCapture::Never => 2,
             BacktraceCapture::Always => 3,
+            _ => return Err("unsupported backtrace capture policy in fixture"),
         });
         data.push(match runtime.state {
             RuntimeState::Running => 1,
@@ -1728,12 +1721,7 @@ fn encode_source(snapshot: &Snapshot) -> Result<SourceSnapshot, &'static str> {
         encode_locations(&mut data, &runtime.task_locations);
     }
     encode_locations(&mut data, &snapshot.task_locations);
-    Ok(SourceSnapshot {
-        id: source::ID,
-        name: "runtime".into(),
-        schema_version: source::SCHEMA_VERSION,
-        data,
-    })
+    Ok(SourceSnapshot::new(source::ID, "runtime", source::SCHEMA_VERSION).data(data))
 }
 
 fn encode_locations(data: &mut Vec<u8>, locations: &[TaskLocation]) {

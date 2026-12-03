@@ -688,21 +688,25 @@ fn channel_futures_are_send_for_send_values() {
 #[cfg(feature = "seismograph")]
 fn channel_operations_share_runtime_telemetry_identity() {
     let thread_id = seismograph::recorder::thread_id();
-    seismograph::recorder(Configuration {
-        general_events: seismograph::recorder::Policy {
-            enabled: true,
-            capture_backtraces: true,
-            ..Default::default()
-        },
-        event_capacity_per_thread: if cfg!(miri) {
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.general_events = {
+            let mut updated = seismograph::recorder::Policy::default();
+            updated.enabled = true;
+            updated.capture_backtraces = true;
+            updated
+        };
+        updated.event_capacity_per_thread = if cfg!(miri) {
             seismograph::recorder::EventBufferCapacity::new(64)
         } else {
             seismograph::recorder::EventBufferCapacity::default()
-        },
-        ..Default::default()
+        };
+        updated
     });
-    let _ = seismograph::snapshot(seismograph::snapshot::SnapshotOptions {
-        event_buffers: seismograph::snapshot::EventBufferDisposition::Release,
+    let _ = seismograph::snapshot({
+        let mut constructed = seismograph::snapshot::SnapshotOptions::default();
+        constructed.event_buffers = seismograph::snapshot::EventBufferDisposition::Release;
+        constructed
     });
 
     // Keep the watch allocation live so recycled addresses cannot satisfy its telemetry assertions.

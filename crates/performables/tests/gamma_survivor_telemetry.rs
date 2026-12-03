@@ -28,10 +28,11 @@ static RECORDING_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[test]
 fn nov4_notification_during_waker_registration_records_exactly_one_success() {
     let _recording = RECORDING_LOCK.lock().unwrap();
-    seismograph::recorder(Configuration {
-        general_events: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(1024),
-        ..Default::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled();
+        updated.event_capacity_per_thread = EventBufferCapacity::new(1024);
+        updated
     });
     let notify = std::sync::Arc::new(Notify::<Async>::new());
     let signal = std::sync::Arc::clone(&notify);
@@ -52,10 +53,11 @@ fn nov4_notification_during_waker_registration_records_exactly_one_success() {
 #[test]
 fn nov4_barrier_follower_records_access_only_when_its_generation_completes() {
     let _recording = RECORDING_LOCK.lock().unwrap();
-    seismograph::recorder(Configuration {
-        general_events: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(1024),
-        ..Default::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled();
+        updated.event_capacity_per_thread = EventBufferCapacity::new(1024);
+        updated
     });
     let barrier = std::sync::Arc::new(Barrier::<Async>::new(2));
     let mut first = Box::pin(barrier.wait_async());
@@ -107,10 +109,11 @@ fn delta(kind: EventKind, expected: usize, operation: impl FnOnce()) {
 #[test]
 fn gamma_survivor_telemetry_records_one_contention_and_only_actual_state_transitions() {
     let _recording = RECORDING_LOCK.lock().unwrap();
-    seismograph::recorder(Configuration {
-        general_events: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(1024),
-        ..Default::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled();
+        updated.event_capacity_per_thread = EventBufferCapacity::new(1024);
+        updated
     });
     ready_lock_and_cell_events();
     notification_and_barrier_events();

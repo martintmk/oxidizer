@@ -434,9 +434,10 @@ mod tests {
             return;
         }
         seismograph_rallocator::native::set_publication_enabled(true);
-        seismograph::recorder(seismograph::recorder::Configuration {
-            allocations: seismograph::recorder::Policy::all(true),
-            ..Default::default()
+        seismograph::recorder({
+            let mut updated = seismograph::recorder::Configuration::default();
+            updated.policies.allocations = seismograph::recorder::Policy::enabled().capture_backtraces(true);
+            updated
         });
         let layout = Layout::from_size_align(32, 16).unwrap();
         // SAFETY: The layout is valid and nonzero.
@@ -512,9 +513,10 @@ mod tests {
             "backend::snmalloc::observation::tests::poisoned_publisher_aborts_instead_of_overwriting_failed_state",
             || {
                 seismograph_rallocator::native::set_publication_enabled(true);
-                seismograph::recorder(seismograph::recorder::Configuration {
-                    allocations: seismograph::recorder::Policy::all(true),
-                    ..Default::default()
+                seismograph::recorder({
+                    let mut updated = seismograph::recorder::Configuration::default();
+                    updated.policies.allocations = seismograph::recorder::Policy::enabled().capture_backtraces(true);
+                    updated
                 });
                 // SAFETY: The layout is valid and nonzero.
                 let pointer = unsafe { ALLOCATOR.alloc(Layout::from_size_align(32, 16).unwrap()) };

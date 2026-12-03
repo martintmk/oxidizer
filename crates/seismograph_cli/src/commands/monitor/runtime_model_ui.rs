@@ -1741,22 +1741,22 @@ mod tests {
     use super::*;
 
     fn event(sequence: u64, kind: EventKind, task: u64, worker: Option<u64>, value_0: u64) -> Event {
-        Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
+        Event::new(
+            ThreadId::new(1),
+            EventSequence::new(sequence),
             kind,
-            payload: EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: worker.and_then(WorkerId::from_raw),
-                type_id: None,
-                subject_id: task,
-                related_id: 17,
-                value_0,
-                value_1: 0,
+            EventPayload::Runtime({
+                let mut value = RuntimeEvent::new(RuntimeId::from_raw(1).unwrap());
+                value.worker_id = worker.and_then(WorkerId::from_raw);
+                value.type_id = None;
+                value.subject_id = task;
+                value.related_id = 17;
+                value.value_0 = value_0;
+                value.value_1 = 0;
+                value
             }),
-            call_stack: Vec::new(),
-        }
+        )
+        .timestamp(EventTimestamp::from_ticks(sequence))
     }
 
     fn capture() -> Box<CapturedSnapshot> {
@@ -1772,23 +1772,18 @@ mod tests {
         events.push(event(sequence, EventKind::TaskSpawned, full_width, None, 17));
         events.push(event(sequence + 1, EventKind::TaskPollStarted, full_width, Some(1), 0));
         events.push(event(sequence + 2, EventKind::TaskPollFinished, full_width, Some(1), 1));
-        super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
-            events: Events {
-                clock: EventClock::ProcessMonotonic,
-                total_events: u64::try_from(events.len()).unwrap(),
-                recording: Policies {
-                    runtime_tasks: Policy::all(false),
-                    ..Policies::default()
-                },
-                threads: vec![ThreadLog {
-                    thread_id: ThreadId::new(1),
-                    total_events: u64::try_from(events.len()).unwrap(),
-                    ..ThreadLog::default()
-                }],
-                events,
-                ..Events::default()
-            },
-            ..seismograph::snapshot::DecodedSnapshot::default()
+        super::super::snapshot::prepare({
+            let mut value = seismograph::snapshot::DecodedSnapshot::default();
+            value.events = {
+                let mut value = Events::new();
+                value.clock = EventClock::ProcessMonotonic;
+                value.total_events = u64::try_from(events.len()).unwrap();
+                value.recording = Policies::new().runtime_tasks(Policy::all(false));
+                value.threads = vec![ThreadLog::new(ThreadId::new(1)).total_events(u64::try_from(events.len()).unwrap())];
+                value.events = events;
+                value
+            };
+            value
         })
         .unwrap()
     }
@@ -1852,37 +1847,36 @@ mod tests {
             | EventKind::BlockingTaskPanicked => (0, value_0, value_1),
             _ => (related, value_0, value_1),
         };
-        Event {
-            thread_id: ThreadId::new(thread),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(timestamp),
+        Event::new(
+            ThreadId::new(thread),
+            EventSequence::new(sequence),
             kind,
-            payload: EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(runtime).unwrap(),
-                worker_id: worker.and_then(WorkerId::from_raw),
-                type_id,
-                subject_id: task,
-                related_id,
-                value_0,
-                value_1,
+            EventPayload::Runtime({
+                let mut value = RuntimeEvent::new(RuntimeId::from_raw(runtime).unwrap());
+                value.worker_id = worker.and_then(WorkerId::from_raw);
+                value.type_id = type_id;
+                value.subject_id = task;
+                value.related_id = related_id;
+                value.value_0 = value_0;
+                value.value_1 = value_1;
+                value
             }),
-            call_stack: Vec::new(),
-        }
+        )
+        .timestamp(EventTimestamp::from_ticks(timestamp))
     }
 
     fn prepare(events: Vec<Event>) -> Box<CapturedSnapshot> {
-        super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                clock: EventClock::ProcessMonotonic,
-                total_events: u64::try_from(events.len()).unwrap(),
-                recording: Policies {
-                    runtime_tasks: Policy::all(false),
-                    ..Policies::default()
-                },
-                events,
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
+        super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.clock = EventClock::ProcessMonotonic;
+                value.total_events = u64::try_from(events.len()).unwrap();
+                value.recording = Policies::new().runtime_tasks(Policy::all(false));
+                value.events = events;
+                value
+            };
+            value
         })
         .unwrap()
     }
@@ -1898,12 +1892,12 @@ mod tests {
         data.extend(line.to_le_bytes());
         data.extend(column.to_le_bytes());
         data.extend(file.as_bytes());
-        SourceSnapshot {
-            id: seismograph_runtime::snapshot::source::ID,
-            name: "runtime".into(),
-            schema_version: seismograph_runtime::snapshot::source::SCHEMA_VERSION,
-            data,
-        }
+        SourceSnapshot::new(
+            seismograph_runtime::snapshot::source::ID,
+            "runtime",
+            seismograph_runtime::snapshot::source::SCHEMA_VERSION,
+        )
+        .data(data)
     }
 
     fn blocking_capture() -> Box<CapturedSnapshot> {
@@ -3225,39 +3219,36 @@ mod tests {
             Address::new(0x3000),
             Address::new(0x4000),
         ];
-        let snapshot = super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                recording: Policies {
-                    runtime_tasks: Policy::all(false),
-                    ..Policies::default()
+        let snapshot = super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.recording = Policies::new().runtime_tasks(Policy::all(false));
+                value.events = vec![spawned];
+                value
+            };
+            value.symbols = vec![
+                {
+                    let mut value = Symbol::new(Address::new(0x1000));
+                    value.name = Some("app::spawn".into());
+                    value.filename = Some("src/task.rs".into());
+                    value.line = Some(12);
+                    value.column = Some(3);
+                    value
                 },
-                events: vec![spawned],
-                ..Events::default()
-            },
-            symbols: vec![
-                Symbol {
-                    address: Address::new(0x1000),
-                    name: Some("app::spawn".into()),
-                    filename: Some("src/task.rs".into()),
-                    line: Some(12),
-                    column: Some(3),
+                {
+                    let mut value = Symbol::new(Address::new(0x2000));
+                    value.filename = Some("src/unknown.rs".into());
+                    value.line = Some(20);
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x2000),
-                    name: None,
-                    filename: Some("src/unknown.rs".into()),
-                    line: Some(20),
-                    column: None,
+                {
+                    let mut value = Symbol::new(Address::new(0x4000));
+                    value.name = Some("plain::symbol".into());
+                    value
                 },
-                Symbol {
-                    address: Address::new(0x4000),
-                    name: Some("plain::symbol".into()),
-                    filename: None,
-                    line: None,
-                    column: None,
-                },
-            ],
-            ..DecodedSnapshot::default()
+            ];
+            value
         })
         .unwrap();
         let runtime = &snapshot.model().runtime().runtimes()[0];
@@ -3278,13 +3269,12 @@ mod tests {
     fn source_locations_format_exactly_and_prevent_redundant_ancestor_stacks() {
         let mut parent = runtime_event(2, 2, EventKind::TaskSpawned, 1, None, 0, 17, 0);
         parent.call_stack = vec![Address::new(0x1000)];
-        let snapshot = super::super::snapshot::prepare(DecodedSnapshot {
-            events: Events {
-                recording: Policies {
-                    runtime_tasks: Policy::all(false),
-                    ..Policies::default()
-                },
-                events: vec![
+        let snapshot = super::super::snapshot::prepare({
+            let mut value = DecodedSnapshot::new();
+            value.events = {
+                let mut value = Events::new();
+                value.recording = Policies::new().runtime_tasks(Policy::all(false));
+                value.events = vec![
                     runtime_event(1, 1, EventKind::WorkerStarted, 1, Some(1), 0, 1, 0),
                     parent,
                     runtime_event(3, 3, EventKind::TaskPollStarted, 1, None, 17, 0, 0),
@@ -3292,18 +3282,19 @@ mod tests {
                     runtime_event(5, 5, EventKind::TaskSpawned, 2, None, 1, 18, 0),
                     runtime_event(6, 6, EventKind::TaskPollStarted, 2, Some(1), 18, 0, 0),
                     runtime_event(7, 7, EventKind::TaskPollFinished, 2, Some(1), 18, 1, 0),
-                ],
-                ..Events::default()
-            },
-            symbols: vec![Symbol {
-                address: Address::new(0x1000),
-                name: Some("app::parent".into()),
-                filename: Some("src/parent.rs".into()),
-                line: Some(12),
-                column: Some(3),
-            }],
-            sources: vec![runtime_location_source(17, "src/task.rs", 4, 5)],
-            ..DecodedSnapshot::default()
+                ];
+                value
+            };
+            value.sources = vec![runtime_location_source(17, "src/task.rs", 4, 5)];
+            value.symbols = vec![{
+                let mut value = Symbol::new(Address::new(0x1000));
+                value.name = Some("app::parent".into());
+                value.filename = Some("src/parent.rs".into());
+                value.line = Some(12);
+                value.column = Some(3);
+                value
+            }];
+            value
         })
         .unwrap();
         let runtime = &snapshot.model().runtime().runtimes()[0];
@@ -3722,17 +3713,15 @@ mod tests {
         reason = "one chronological fixture verifies task, group, worker, interval, and histogram metrics"
     )]
     fn scheduling_metrics_include_activation_without_attaching_it_to_the_first_poll() {
-        let timed = |sequence, ticks, kind, task, worker, value| Event {
-            timestamp: EventTimestamp::from_ticks(ticks),
-            ..event(sequence, kind, task, worker, value)
+        let timed = |sequence, ticks, kind, task, worker, value| {
+            event(sequence, kind, task, worker, value).timestamp(EventTimestamp::from_ticks(ticks))
         };
-        let snapshot = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
-            events: Events {
-                recording: Policies {
-                    runtime_tasks: Policy::all(false),
-                    ..Policies::default()
-                },
-                events: vec![
+        let snapshot = super::super::snapshot::prepare({
+            let mut value = seismograph::snapshot::DecodedSnapshot::default();
+            value.events = {
+                let mut value = Events::new();
+                value.recording = Policies::new().runtime_tasks(Policy::all(false));
+                value.events = vec![
                     timed(1, 0, EventKind::WorkerStarted, 1, Some(1), 1),
                     timed(2, 20_000_000, EventKind::TaskMaterialized, 7, Some(1), 15_000_000),
                     timed(3, 24_000_000, EventKind::TaskPollStarted, 7, Some(1), 0),
@@ -3741,10 +3730,10 @@ mod tests {
                     timed(6, 28_000_000, EventKind::TaskPollStarted, 7, Some(1), 0),
                     timed(7, 29_000_000, EventKind::TaskPollFinished, 7, Some(1), 1_000_000),
                     timed(8, 30_000_000, EventKind::TaskMaterialized, 8, Some(1), 12_000_000),
-                ],
-                ..Events::default()
-            },
-            ..seismograph::snapshot::DecodedSnapshot::default()
+                ];
+                value
+            };
+            value
         })
         .unwrap();
         let runtime = &snapshot.model().runtime().runtimes()[0];
@@ -3888,14 +3877,13 @@ mod tests {
             }
             event
         };
-        let snapshot = super::super::snapshot::prepare(seismograph::snapshot::DecodedSnapshot {
-            events: Events {
-                clock: EventClock::ProcessMonotonic,
-                recording: Policies {
-                    runtime_tasks: Policy::all(false),
-                    ..Policies::default()
-                },
-                events: vec![
+        let snapshot = super::super::snapshot::prepare({
+            let mut value = seismograph::snapshot::DecodedSnapshot::default();
+            value.events = {
+                let mut value = Events::new();
+                value.clock = EventClock::ProcessMonotonic;
+                value.recording = Policies::new().runtime_tasks(Policy::all(false));
+                value.events = vec![
                     event(1, EventKind::WorkerStarted, 1, Some(1), 1),
                     typed_event(2, EventKind::TaskSpawned, 1, None, None),
                     typed_event(3, EventKind::TaskPollStarted, 1, Some(1), None),
@@ -3903,10 +3891,10 @@ mod tests {
                     typed_event(5, EventKind::TaskSpawned, 2, None, Some(u64::MAX)),
                     typed_event(6, EventKind::TaskPollStarted, 2, Some(1), Some(u64::MAX)),
                     typed_event(7, EventKind::TaskPollFinished, 2, Some(1), Some(u64::MAX)),
-                ],
-                ..Events::default()
-            },
-            ..seismograph::snapshot::DecodedSnapshot::default()
+                ];
+                value
+            };
+            value
         })
         .unwrap();
         let runtime = &snapshot.model().runtime().runtimes()[0];

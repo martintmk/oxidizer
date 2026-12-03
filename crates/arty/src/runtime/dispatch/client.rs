@@ -418,9 +418,10 @@ mod tests {
         use crate::runtime::worker::asynchronous::command_channel;
 
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        seismograph::recorder(seismograph::recorder::Configuration {
-            runtime_tasks: seismograph::recorder::Policy::all(false),
-            ..seismograph::recorder::Configuration::default()
+        seismograph::recorder({
+            let mut updated = seismograph::recorder::Configuration::default();
+            updated.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
+            updated
         });
         let runtime = seismograph_runtime::Runtime::builder("relocating-client").build();
         let threads = test_threads(2);

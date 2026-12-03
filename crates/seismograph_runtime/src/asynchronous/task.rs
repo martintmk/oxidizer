@@ -425,14 +425,14 @@ fn runtime_record(
     Record::runtime(
         timestamp,
         kind,
-        RuntimeEvent {
-            runtime_id: runtime,
-            worker_id: worker,
-            type_id: Some(type_id),
-            subject_id,
-            related_id,
-            value_0,
-            value_1,
+        {
+            let event = RuntimeEvent::new(runtime)
+                .type_id(type_id)
+                .subject_id(subject_id)
+                .related_id(related_id)
+                .value_0(value_0)
+                .value_1(value_1);
+            worker.map_or(event, |worker_id| event.worker_id(worker_id))
         },
         backtrace,
     )
@@ -514,14 +514,14 @@ mod tests {
             Record::runtime(
                 timestamp,
                 EventKind::TaskPollStarted,
-                RuntimeEvent {
-                    runtime_id: runtime,
-                    worker_id: Some(worker),
-                    type_id: Some(type_id),
-                    subject_id: 31,
-                    related_id: 37,
-                    value_0: 41,
-                    value_1: 43,
+                {
+                    RuntimeEvent::new(runtime)
+                        .subject_id(31)
+                        .related_id(37)
+                        .value_0(41)
+                        .value_1(43)
+                        .worker_id(worker)
+                        .type_id(type_id)
                 },
                 BacktraceCapture::Always,
             )

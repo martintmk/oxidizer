@@ -39,10 +39,11 @@ mod cache {
     fn gamma_round2_compute_paths_record_exact_success_failure_and_none_events() {
         use seismograph::recorder::event::EventKind;
 
-        seismograph::recorder(seismograph::recorder::Configuration {
-            cache: seismograph::recorder::Policy::all(false),
-            event_capacity_per_thread: seismograph::recorder::EventBufferCapacity::new(1024),
-            ..Default::default()
+        seismograph::recorder({
+            let mut updated = seismograph::recorder::Configuration::default();
+            updated.policies.cache = seismograph::recorder::Policy::enabled();
+            updated.event_capacity_per_thread = seismograph::recorder::EventBufferCapacity::new(1024);
+            updated
         });
         let count = |kind| {
             let thread = seismograph::recorder::thread_id();

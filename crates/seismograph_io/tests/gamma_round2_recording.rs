@@ -13,10 +13,11 @@ use seismograph_io::{BufferId, BufferState, IoOutcome, IoResourceKind, Operation
 
 #[test]
 fn gamma_round2_io_pairs_keep_requests_completion_metadata_and_cancellation() {
-    seismograph::recorder(Configuration {
-        io: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(64),
-        ..Configuration::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.io = Policy::enabled();
+        updated.event_capacity_per_thread = EventBufferCapacity::new(64);
+        updated
     });
     let resource = Resource::new(IoResourceKind::File);
     let buffer_id = BufferId::allocate();
@@ -37,8 +38,10 @@ fn gamma_round2_io_pairs_keep_requests_completion_metadata_and_cancellation() {
     let canceled = Operation::read_started(&resource, 71, BufferState::none);
     assert!(canceled.was_recorded());
     drop(canceled);
-    let bytes = seismograph::snapshot(SnapshotOptions {
-        event_buffers: EventBufferDisposition::Stop,
+    let bytes = seismograph::snapshot({
+        let mut constructed = SnapshotOptions::default();
+        constructed.event_buffers = EventBufferDisposition::Stop;
+        constructed
     })
     .unwrap();
     let decoded = seismograph::snapshot::decode(bytes.as_bytes()).unwrap();
@@ -62,20 +65,14 @@ fn gamma_round2_io_pairs_keep_requests_completion_metadata_and_cancellation() {
         actual.iter().zip(expected).enumerate()
     {
         assert_eq!(*kind, expected_kind);
-        assert_eq!(
-            *event,
-            IoEvent {
-                operation_id: actual[index & !1].1.operation_id,
-                resource_id,
-                buffer_id: id,
-                requested_bytes,
-                completed_bytes,
-                buffer_len,
-                buffer_span_count,
-                resource_kind: IoResourceKind::File,
-                outcome,
-            }
-        );
+        assert_eq!(*event, {
+            let event = IoEvent::new(actual[index & !1].1.operation_id, resource_id, IoResourceKind::File, outcome)
+                .requested_bytes(requested_bytes)
+                .completed_bytes(completed_bytes)
+                .buffer_len(buffer_len)
+                .buffer_span_count(buffer_span_count);
+            id.map_or(event, |buffer_id| event.buffer_id(buffer_id))
+        });
     }
     assert_ne!(actual[0].1.operation_id, actual[2].1.operation_id);
     assert_ne!(actual[2].1.operation_id, actual[4].1.operation_id);

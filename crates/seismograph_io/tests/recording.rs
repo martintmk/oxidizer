@@ -12,10 +12,11 @@ use seismograph_io::{BufferState, IoOutcome, IoResourceKind, Operation, Resource
 
 #[test]
 fn completion_after_restart_keeps_its_identity_without_a_retained_start() {
-    let configuration = Configuration {
-        io: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(64),
-        ..Default::default()
+    let configuration = {
+        let mut updated = Configuration::default();
+        updated.policies.io = Policy::enabled();
+        updated.event_capacity_per_thread = EventBufferCapacity::new(64);
+        updated
     };
     seismograph::recorder(configuration);
     let resource = Resource::new(IoResourceKind::File);

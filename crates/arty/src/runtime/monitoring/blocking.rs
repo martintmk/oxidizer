@@ -115,9 +115,10 @@ mod tests {
     #[test]
     fn monitored_jobs_tolerate_missing_queue_and_execution_transitions() {
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
-        seismograph::recorder(Configuration {
-            runtime_tasks: Policy::all(false),
-            ..Configuration::default()
+        seismograph::recorder({
+            let mut updated = Configuration::default();
+            updated.policies.runtime_tasks = Policy::enabled();
+            updated
         });
         let runtime = Runtime::builder("blocking-job-transitions").build();
         let worker = runtime.blocking_worker(WorkerMetadata::new(WorkerRole::Blocking));

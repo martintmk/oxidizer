@@ -21,11 +21,12 @@ fn fail_source(_: SnapshotContext<'_>) -> Result<SourceData, seismograph::Error>
 #[test]
 fn clear_skips_sources_and_a_later_source_failure_does_not_undo_stop() {
     seismograph::snapshot::register_source(&FAILING_SOURCE);
-    let configuration = Configuration {
-        general_events: Policy::all(false),
-        cache: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(64),
-        ..Default::default()
+    let configuration = {
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled();
+        updated.policies.cache = Policy::enabled();
+        updated.event_capacity_per_thread = EventBufferCapacity::new(64);
+        updated
     };
     seismograph::recorder(configuration);
     seismograph::record(EventClass::General, || {
@@ -44,8 +45,10 @@ fn clear_skips_sources_and_a_later_source_failure_does_not_undo_stop() {
     seismograph::record(EventClass::General, || {
         Some(Record::object(EventKind::MutexAccess, ObjectId::new(2)))
     });
-    let error = seismograph::snapshot(SnapshotOptions {
-        event_buffers: EventBufferDisposition::Stop,
+    let error = seismograph::snapshot({
+        let mut constructed = SnapshotOptions::default();
+        constructed.event_buffers = EventBufferDisposition::Stop;
+        constructed
     })
     .unwrap_err();
     assert!(error.to_string().contains("source failed after recorder cleanup"));

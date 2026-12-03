@@ -5254,8 +5254,11 @@ name = "seismograph"
 version = "0.6.0"
 dependencies = [
  "backtrace",
+ "insta",
  "libc",
  "seismograph_protocol",
+ "serde",
+ "serde_json",
  "tempfile",
  "windows-sys 0.61.2",
 ]

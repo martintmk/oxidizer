@@ -10,6 +10,7 @@ macro_rules! identifier {
         #[doc = $description]
         #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         #[repr(transparent)]
+        #[non_exhaustive]
         pub struct $name(NonZeroU64);
 
         impl $name {
@@ -42,6 +43,7 @@ identifier!(
 
 /// Fixed numeric context carried by a runtime event.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct RuntimeEvent {
     /// Logical runtime that owns the event.
     pub runtime_id: RuntimeId,
@@ -57,4 +59,64 @@ pub struct RuntimeEvent {
     pub value_0: u64,
     /// Second event-specific numeric value.
     pub value_1: u64,
+}
+
+impl RuntimeEvent {
+    /// Creates context for a runtime.
+    ///
+    /// Worker and type identities are absent. Event-specific numeric fields are zero.
+    #[must_use]
+    pub const fn new(runtime_id: RuntimeId) -> Self {
+        Self {
+            runtime_id,
+            worker_id: None,
+            type_id: None,
+            subject_id: 0,
+            related_id: 0,
+            value_0: 0,
+            value_1: 0,
+        }
+    }
+
+    /// Sets the worker associated with the event.
+    #[must_use]
+    pub const fn worker_id(mut self, worker_id: WorkerId) -> Self {
+        self.worker_id = Some(worker_id);
+        self
+    }
+
+    /// Sets the task or instance type descriptor.
+    #[must_use]
+    pub const fn type_id(mut self, type_id: TypeDescriptorId) -> Self {
+        self.type_id = Some(type_id);
+        self
+    }
+
+    /// Sets the primary event-specific identity.
+    #[must_use]
+    pub const fn subject_id(mut self, subject_id: u64) -> Self {
+        self.subject_id = subject_id;
+        self
+    }
+
+    /// Sets the related event-specific identity.
+    #[must_use]
+    pub const fn related_id(mut self, related_id: u64) -> Self {
+        self.related_id = related_id;
+        self
+    }
+
+    /// Sets the first event-specific numeric value.
+    #[must_use]
+    pub const fn value_0(mut self, value: u64) -> Self {
+        self.value_0 = value;
+        self
+    }
+
+    /// Sets the second event-specific numeric value.
+    #[must_use]
+    pub const fn value_1(mut self, value: u64) -> Self {
+        self.value_1 = value;
+        self
+    }
 }

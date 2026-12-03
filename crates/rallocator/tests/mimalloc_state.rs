@@ -119,9 +119,10 @@ fn owner_publication_is_cooperative_and_survives_thread_cleanup() {
             assert!(before.global.os_allocations > 0);
             assert!(before.global.os_committed_bytes >= os_layout.size() as u64);
 
-            seismograph::recorder(Configuration {
-                allocations: Policy::all(false),
-                ..Default::default()
+            seismograph::recorder({
+                let mut updated = Configuration::default();
+                updated.policies.allocations = Policy::enabled();
+                updated
             });
             commands.send(Command::Emit).unwrap();
             let Response::Published(thread_id) = receive_responses.recv().unwrap() else {

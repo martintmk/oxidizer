@@ -539,18 +539,26 @@ pub(crate) fn record_with(
         Some(Record::runtime(
             timestamp(),
             kind,
-            RuntimeEvent {
-                runtime_id: control.id,
-                worker_id: worker,
-                type_id: None,
-                subject_id: subject,
-                related_id: related,
-                value_0,
-                value_1,
-            },
+            runtime_event(control.id, worker, subject, related, value_0, value_1),
             backtrace,
         ))
     });
+}
+
+fn runtime_event(
+    runtime_id: RuntimeId,
+    worker_id: Option<WorkerId>,
+    subject_id: u64,
+    related_id: u64,
+    value_0: u64,
+    value_1: u64,
+) -> RuntimeEvent {
+    let event = RuntimeEvent::new(runtime_id)
+        .subject_id(subject_id)
+        .related_id(related_id)
+        .value_0(value_0)
+        .value_1(value_1);
+    worker_id.map_or(event, |worker_id| event.worker_id(worker_id))
 }
 
 fn next_id(counter: &AtomicU64) -> NonZeroU64 {
@@ -610,6 +618,68 @@ pub(crate) mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn record_with_preserves_all_supplied_fields() {
+        struct ResetRecorder;
+
+        impl Drop for ResetRecorder {
+            fn drop(&mut self) {
+                seismograph::recorder(seismograph::recorder::Configuration::default());
+            }
+        }
+
+        let _test = test_lock();
+        let _reset = ResetRecorder;
+        let mut configuration = seismograph::recorder::Configuration::default();
+        configuration.policies.runtime_tasks = seismograph::recorder::Policy::enabled();
+        seismograph::recorder(configuration);
+
+        let runtime_id = RuntimeId::from_raw(11).unwrap();
+        let worker_id = WorkerId::from_raw(13).unwrap();
+        let control = RuntimeControl {
+            id: runtime_id,
+            name: "test".into(),
+            configured_workers: 0,
+            lifecycle_backtraces: BacktraceCapture::Configured,
+            created_at: EventTimestamp::from_ticks(1),
+            retired_at: AtomicU64::new(0),
+            state: AtomicU8::new(RuntimeState::Running.wire_value()),
+            workers: Mutex::new(Vec::new()),
+            task_locations: RwLock::new(BTreeMap::new()),
+            registered: true,
+        };
+        record_with(
+            &control,
+            || EventTimestamp::from_ticks(31),
+            Some(worker_id),
+            EventKind::TaskReady,
+            17,
+            19,
+            23,
+            29,
+            BacktraceCapture::Never,
+        );
+        let event = seismograph::recorder::current_thread_events()
+            .unwrap()
+            .into_iter()
+            .find(|event| event.kind == EventKind::TaskReady)
+            .unwrap();
+        let payload = event.runtime().unwrap();
+
+        assert_eq!(
+            (
+                event.timestamp,
+                payload.runtime_id,
+                payload.worker_id,
+                payload.subject_id,
+                payload.related_id,
+                payload.value_0,
+                payload.value_1,
+            ),
+            (EventTimestamp::from_ticks(31), runtime_id, Some(worker_id), 17, 19, 23, 29)
+        );
     }
 
     #[test]

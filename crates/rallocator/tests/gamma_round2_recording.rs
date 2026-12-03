@@ -42,9 +42,10 @@ fn capture() -> (Snapshot, Vec<Event>) {
 }
 
 fn enable() {
-    seismograph::recorder(Configuration {
-        allocations: Policy::all(false),
-        ..Configuration::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.allocations = Policy::enabled();
+        updated
     });
 }
 

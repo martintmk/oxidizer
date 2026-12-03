@@ -24,9 +24,10 @@ impl Recording {
     #[expect(clippy::unwrap_used, reason = "test fixtures require an unpoisoned recorder lock")]
     fn start(configuration: Configuration) -> Self {
         let lock = RECORDING.lock().unwrap();
-        seismograph::recorder(Configuration {
-            event_capacity_per_thread: EventBufferCapacity::new(64),
-            ..configuration
+        seismograph::recorder({
+            let mut updated = configuration;
+            updated.event_capacity_per_thread = EventBufferCapacity::new(64);
+            updated
         });
         Self { _lock: lock }
     }
@@ -45,9 +46,10 @@ fn object(kind: EventKind) -> Record {
 #[cfg(feature = "test-util")]
 #[test]
 fn current_thread_events_excludes_other_recorders_and_retains_events() {
-    let _recording = Recording::start(Configuration {
-        general_events: Policy::all(false),
-        ..Default::default()
+    let _recording = Recording::start({
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled();
+        updated
     });
     assert!(seismograph::recorder::current_thread_events().unwrap().is_empty());
     seismograph::record(EventClass::General, || Some(object(EventKind::MutexAccess)));
@@ -122,10 +124,11 @@ fn invalid_event_capacity_conversion_returns_an_error_without_panicking() {
 
 #[test]
 fn record_rejects_mismatched_event_categories() {
-    let _recording = Recording::start(Configuration {
-        general_events: Policy::all(false),
-        arc_dereferences: Policy::all(false),
-        ..Default::default()
+    let _recording = Recording::start({
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled();
+        updated.policies.arc_dereferences = Policy::enabled();
+        updated
     });
     seismograph::record(EventClass::General, || Some(object(EventKind::MutexAccess)));
     seismograph::record(EventClass::ArcDereference, || Some(object(EventKind::ArcDeref)));
@@ -143,9 +146,10 @@ fn record_rejects_mismatched_event_categories() {
 
 #[test]
 fn category_queries_follow_thread_suppression() {
-    let _recording = Recording::start(Configuration {
-        general_events: Policy::all(false),
-        ..Default::default()
+    let _recording = Recording::start({
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled();
+        updated
     });
     let observe = || (is_enabled(EventClass::General), is_enabled(EventClass::Allocation));
 
@@ -158,50 +162,38 @@ fn category_queries_follow_thread_suppression() {
 
 #[test]
 fn each_recording_category_alone_starts_a_session_and_invokes_its_builder() {
-    let enabled = Policy::all(false);
+    let enabled = Policy::enabled();
     for (class, configuration) in [
-        (
-            EventClass::Allocation,
-            Configuration {
-                allocations: enabled,
-                ..Configuration::default()
-            },
-        ),
-        (
-            EventClass::General,
-            Configuration {
-                general_events: enabled,
-                ..Configuration::default()
-            },
-        ),
-        (
-            EventClass::ArcDereference,
-            Configuration {
-                arc_dereferences: enabled,
-                ..Configuration::default()
-            },
-        ),
-        (
-            EventClass::RuntimeTask,
-            Configuration {
-                runtime_tasks: enabled,
-                ..Configuration::default()
-            },
-        ),
-        (
-            EventClass::Io,
-            Configuration {
-                io: enabled,
-                ..Configuration::default()
-            },
-        ),
-        (
-            EventClass::Cache,
-            Configuration {
-                cache: enabled,
-                ..Configuration::default()
-            },
-        ),
+        (EventClass::Allocation, {
+            let mut updated = Configuration::default();
+            updated.policies.allocations = enabled;
+            updated
+        }),
+        (EventClass::General, {
+            let mut updated = Configuration::default();
+            updated.policies.general_events = enabled;
+            updated
+        }),
+        (EventClass::ArcDereference, {
+            let mut updated = Configuration::default();
+            updated.policies.arc_dereferences = enabled;
+            updated
+        }),
+        (EventClass::RuntimeTask, {
+            let mut updated = Configuration::default();
+            updated.policies.runtime_tasks = enabled;
+            updated
+        }),
+        (EventClass::Io, {
+            let mut updated = Configuration::default();
+            updated.policies.io = enabled;
+            updated
+        }),
+        (EventClass::Cache, {
+            let mut updated = Configuration::default();
+            updated.policies.cache = enabled;
+            updated
+        }),
     ] {
         let _recording = Recording::start(configuration);
         let constructed = Cell::new(0);
@@ -227,10 +219,11 @@ fn disabled_and_stopped_recording_skip_builders() {
     seismograph::record(EventClass::General, build);
     assert_eq!(constructed.get(), 0);
 
-    let configuration = Configuration {
-        general_events: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(64),
-        ..Default::default()
+    let configuration = {
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled();
+        updated.event_capacity_per_thread = EventBufferCapacity::new(64);
+        updated
     };
     seismograph::recorder(configuration);
     assert!(is_enabled(EventClass::General));
@@ -242,8 +235,10 @@ fn disabled_and_stopped_recording_skip_builders() {
     seismograph::record(EventClass::General, build);
     assert_eq!(constructed.get(), 2);
 
-    let _capture = seismograph::snapshot(SnapshotOptions {
-        event_buffers: EventBufferDisposition::Stop,
+    let _capture = seismograph::snapshot({
+        let mut constructed = SnapshotOptions::default();
+        constructed.event_buffers = EventBufferDisposition::Stop;
+        constructed
     })
     .unwrap();
     seismograph::record(EventClass::General, build);
@@ -254,9 +249,10 @@ fn disabled_and_stopped_recording_skip_builders() {
 #[test]
 #[cfg_attr(coverage_nightly, coverage(off))] // Suppression deliberately prevents the builders from running.
 fn suppression_is_nested_thread_local_and_restored_after_unwinding() {
-    let _recording = Recording::start(Configuration {
-        general_events: Policy::all(false),
-        ..Default::default()
+    let _recording = Recording::start({
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled();
+        updated
     });
     let constructed = Cell::new(false);
 
@@ -292,9 +288,10 @@ fn suppression_is_nested_thread_local_and_restored_after_unwinding() {
 
 #[test]
 fn querying_or_skipping_events_does_not_initialize_event_buffers() {
-    let _recording = Recording::start(Configuration {
-        general_events: Policy::all(false),
-        ..Default::default()
+    let _recording = Recording::start({
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled();
+        updated
     });
     assert!(is_enabled(EventClass::General));
     seismograph::record(EventClass::General, || None);
@@ -314,16 +311,18 @@ fn querying_or_skipping_events_does_not_initialize_event_buffers() {
 
 #[test]
 fn recording_changes_inside_builders_reject_the_old_event() {
-    let configuration = Configuration {
-        general_events: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(64),
-        ..Default::default()
+    let configuration = {
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled();
+        updated.event_capacity_per_thread = EventBufferCapacity::new(64);
+        updated
     };
     let _recording = Recording::start(configuration);
     seismograph::record(EventClass::General, || {
-        seismograph::recorder(Configuration {
-            event_capacity_per_thread: EventBufferCapacity::new(128),
-            ..configuration
+        seismograph::recorder({
+            let mut updated = configuration;
+            updated.event_capacity_per_thread = EventBufferCapacity::new(128);
+            updated
         });
         Some(object(EventKind::MutexAccess))
     });
@@ -339,25 +338,18 @@ fn recording_changes_inside_builders_reject_the_old_event() {
 
 #[test]
 fn event_backtraces_follow_the_category_policy() {
-    let _recording = Recording::start(Configuration {
-        general_events: Policy::all(true),
-        runtime_tasks: Policy::all(false),
-        ..Default::default()
+    let _recording = Recording::start({
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled().capture_backtraces(true);
+        updated.policies.runtime_tasks = Policy::enabled();
+        updated
     });
     seismograph::record(EventClass::General, || Some(object(EventKind::MutexAccess)));
     seismograph::record(EventClass::RuntimeTask, || {
         Some(Record::runtime(
             EventTimestamp::now(),
             EventKind::RuntimeCreated,
-            RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: None,
-                type_id: None,
-                subject_id: 0,
-                related_id: 0,
-                value_0: 0,
-                value_1: 0,
-            },
+            RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()),
             BacktraceCapture::Configured,
         ))
     });
@@ -388,15 +380,18 @@ fn capture_events(context: SnapshotContext<'_>) -> Result<SourceData, seismograp
 #[test]
 fn sources_receive_the_events_captured_before_stop() {
     static SOURCE: Source = Source::new(SourceId::new(0x7265_636f_7264_696e), "recording events", 1, capture_events);
-    let _recording = Recording::start(Configuration {
-        general_events: Policy::all(false),
-        ..Default::default()
+    let _recording = Recording::start({
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled();
+        updated
     });
     seismograph::record(EventClass::General, || Some(object(EventKind::MutexAccess)));
     snapshot::register_source(&SOURCE);
     let capture = |disposition| {
-        let encoded = seismograph::snapshot(SnapshotOptions {
-            event_buffers: disposition,
+        let encoded = seismograph::snapshot({
+            let mut constructed = SnapshotOptions::default();
+            constructed.event_buffers = disposition;
+            constructed
         })
         .unwrap();
         let decoded = snapshot::decode(encoded.as_bytes()).unwrap();

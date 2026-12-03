@@ -16,9 +16,10 @@ const _: &rallocator::Rallocator = &GLOBAL;
 
 #[test]
 fn default_system_backend_records_allocation_resize_and_free_events() {
-    seismograph::recorder(Configuration {
-        allocations: Policy::all(false),
-        ..Default::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.allocations = Policy::enabled();
+        updated
     });
     let layout = Layout::from_size_align(83, 64).unwrap();
     let grown = Layout::from_size_align(9001, layout.align()).unwrap();

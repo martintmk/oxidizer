@@ -12,9 +12,10 @@ rallocator::rallocator!(backend = mimalloc);
 
 #[test]
 fn moves_retained_resizes_and_failed_resizes_record_matching_lifetimes() {
-    seismograph::recorder(Configuration {
-        allocations: Policy::all(false),
-        ..Default::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.allocations = Policy::enabled();
+        updated
     });
     let layout = Layout::from_size_align(17, 8).unwrap();
     let too_large = Layout::from_size_align(1_usize << 62, layout.align()).unwrap();

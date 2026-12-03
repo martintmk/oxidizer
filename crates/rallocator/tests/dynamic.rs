@@ -21,9 +21,10 @@ fn installed_allocator_transfers_blocks_and_records_only_successful_resizes() {
     assert_eq!(buffer, [0x5a; 113]);
     drop(buffer);
 
-    seismograph::recorder(Configuration {
-        allocations: Policy::all(false),
-        ..Default::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.allocations = Policy::enabled();
+        updated
     });
     let layout = Layout::from_size_align(83, 64).unwrap();
     let grown = Layout::from_size_align(9001, layout.align()).unwrap();

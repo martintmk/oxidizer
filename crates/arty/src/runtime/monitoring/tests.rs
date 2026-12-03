@@ -93,9 +93,10 @@ fn disabled_monitoring_registers_no_runtime() {
 fn newly_recorded_async_tasks_emit_the_complete_lifecycle() {
     let _monitoring = super::TEST_LOCK.lock().unwrap();
     let _recording = RecorderGuard::new();
-    seismograph::recorder(Configuration {
-        runtime_tasks: Policy::all(false),
-        ..Configuration::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.runtime_tasks = Policy::enabled();
+        updated
     });
     let runtime = runtime("complete-lifecycle");
     let runtime_id = runtime.monitoring().id();
@@ -119,9 +120,10 @@ fn newly_recorded_async_tasks_emit_the_complete_lifecycle() {
 fn blocking_tasks_use_the_execution_worker_for_terminal_events() {
     let _monitoring = super::TEST_LOCK.lock().unwrap();
     let _recording = RecorderGuard::new();
-    seismograph::recorder(Configuration {
-        runtime_tasks: Policy::all(false),
-        ..Configuration::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.runtime_tasks = Policy::enabled();
+        updated
     });
     let runtime = runtime("blocking-lifecycle");
     let runtime_id = runtime.monitoring().id();

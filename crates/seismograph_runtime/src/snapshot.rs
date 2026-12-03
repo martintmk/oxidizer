@@ -235,6 +235,7 @@ pub fn decode(bytes: &[u8]) -> Result<Snapshot, Error> {
 pub(crate) fn encoded_len(snapshot: &Snapshot) -> Option<usize> {
     let mut len = HEADER_LEN.checked_add(GLOBAL_TASK_LOCATIONS_LEN)?;
     for runtime in &snapshot.runtimes {
+        backtrace_wire_value(runtime.lifecycle_backtraces)?;
         len = len.checked_add(RUNTIME_FIXED_LEN)?.checked_add(runtime.name.len())?;
         len = len.checked_add(runtime.workers.len().checked_mul(WORKER_FIXED_LEN)?)?;
         for location in &runtime.task_locations {
@@ -271,7 +272,7 @@ fn write_runtime(writer: &mut Writer<'_>, runtime: &Runtime) -> Result<(), ()> {
     writer.u64(runtime.id.get())?;
     writer.u32(u32::try_from(runtime.name.len()).map_err(|_overflow| ())?)?;
     writer.u32(runtime.configured_workers)?;
-    writer.u8(backtrace_wire_value(runtime.lifecycle_backtraces))?;
+    writer.u8(backtrace_wire_value(runtime.lifecycle_backtraces).ok_or(())?)?;
     writer.u8(runtime.state.wire_value())?;
     writer.u64(runtime.created_at.ticks())?;
     writer.u64(runtime.retired_at.map_or(u64::MAX, EventTimestamp::ticks))?;
@@ -393,12 +394,13 @@ fn optional_thread(value: u64) -> Option<ThreadId> {
     (value != u64::MAX).then(|| ThreadId::new(value))
 }
 
-const fn backtrace_wire_value(value: BacktraceCapture) -> u8 {
-    match value {
+const fn backtrace_wire_value(value: BacktraceCapture) -> Option<u8> {
+    Some(match value {
         BacktraceCapture::Configured => 1,
         BacktraceCapture::Never => 2,
         BacktraceCapture::Always => 3,
-    }
+        _ => return None,
+    })
 }
 
 const fn backtrace_from_wire_value(value: u8) -> Option<BacktraceCapture> {

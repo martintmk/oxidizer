@@ -92,10 +92,11 @@
 //!     Runtime, TaskIdentity, TaskOutcome, TaskProperties, WorkerMetadata, WorkerRole,
 //! };
 //!
-//! seismograph::recorder(seismograph::recorder::Configuration {
-//!     runtime_tasks: seismograph::recorder::Policy::all(false),
-//!     ..seismograph::recorder::Configuration::default()
-//! });
+//! let configuration = seismograph::recorder::Configuration::new().policies(
+//!     seismograph::recorder::Policies::new()
+//!         .runtime_tasks(seismograph::recorder::Policy::enabled()),
+//! );
+//! seismograph::recorder(configuration);
 //! let runtime = Runtime::builder("primary").configured_workers(1).build();
 //! let worker = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
 //! let identity = TaskIdentity::from_location(std::panic::Location::caller());

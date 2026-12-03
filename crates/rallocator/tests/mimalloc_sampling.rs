@@ -12,14 +12,16 @@ rallocator::rallocator!(backend = mimalloc);
 
 #[test]
 fn sampled_lifetimes_match_the_recorders_public_selection_decision() {
-    let policy = Policy {
-        event_sampling: EventSampling::one_in(2).unwrap(),
-        ..Policy::all(false)
+    let policy = {
+        let mut updated = Policy::enabled();
+        updated.event_sampling = EventSampling::one_in(2).unwrap();
+        updated
     };
-    seismograph::recorder(Configuration {
-        allocations: policy,
-        general_events: policy,
-        ..Default::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.allocations = policy;
+        updated.policies.general_events = policy;
+        updated
     });
     let layout = Layout::from_size_align(257, 16).unwrap();
     let mut allocations = [std::ptr::null_mut::<u8>(); 32];

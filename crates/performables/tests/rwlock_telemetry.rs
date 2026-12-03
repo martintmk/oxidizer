@@ -15,10 +15,11 @@ use seismograph::recorder::{Configuration, EventBufferCapacity, Policy};
 use seismograph::snapshot::{SnapshotOptions, decode};
 
 fn enable_recording() {
-    seismograph::recorder(Configuration {
-        general_events: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(64),
-        ..Default::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.general_events = Policy::enabled();
+        updated.event_capacity_per_thread = EventBufferCapacity::new(64);
+        updated
     });
 }
 

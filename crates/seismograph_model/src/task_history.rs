@@ -682,7 +682,7 @@ fn object_id(payload: EventPayload) -> Option<ObjectId> {
 
 #[cfg(test)]
 mod tests {
-    use seismograph::recorder::event::{Event, Events};
+    use seismograph::recorder::event::Event;
     use seismograph::recorder::runtime::{RuntimeId, TaskId};
     use seismograph::snapshot::DecodedSnapshot;
 
@@ -757,38 +757,20 @@ mod tests {
 
     #[test]
     fn collection_skips_invalid_allocation_evidence_and_unassigned_histories() {
-        let event = |sequence, kind, payload| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence),
-            kind,
-            payload,
-            call_stack: Vec::new(),
+        let event = |sequence, kind, payload| {
+            Event::new(ThreadId::new(1), EventSequence::new(sequence), kind, payload).timestamp(EventTimestamp::from_ticks(sequence))
         };
-        let model = crate::Model::from_snapshot(DecodedSnapshot {
-            events: Events {
-                events: vec![
-                    event(0, EventKind::Allocation, EventPayload::Object(ObjectId::new(1))),
-                    event(
-                        1,
-                        EventKind::MutexAccess,
-                        EventPayload::Runtime(seismograph::recorder::runtime::RuntimeEvent {
-                            runtime_id: RuntimeId::from_raw(1).unwrap(),
-                            worker_id: None,
-                            type_id: None,
-                            subject_id: 0,
-                            related_id: 0,
-                            value_0: 0,
-                            value_1: 0,
-                        }),
-                    ),
-                    event(2, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(2))),
-                ],
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
-        })
-        .unwrap();
+        let mut snapshot = DecodedSnapshot::new();
+        snapshot.events.events = vec![
+            event(0, EventKind::Allocation, EventPayload::Object(ObjectId::new(1))),
+            event(
+                1,
+                EventKind::MutexAccess,
+                EventPayload::Runtime(seismograph::recorder::runtime::RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())),
+            ),
+            event(2, EventKind::MutexAccess, EventPayload::Object(ObjectId::new(2))),
+        ];
+        let model = crate::Model::from_snapshot(snapshot).unwrap();
         let actors = ActorIndex {
             facts: Vec::new(),
             by_event: vec![ActorSelection::UNASSIGNED; 3],

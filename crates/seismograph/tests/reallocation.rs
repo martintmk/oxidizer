@@ -10,51 +10,46 @@ use seismograph::snapshot::{DecodedSnapshot, EventBufferDisposition, SnapshotOpt
 
 #[test]
 fn successful_resizes_keep_one_record_with_both_storage_endpoints() {
-    seismograph::recorder(Configuration {
-        allocations: Policy::all(false),
-        event_capacity_per_thread: EventBufferCapacity::new(64),
-        ..Configuration::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.allocations = Policy::enabled();
+        updated.event_capacity_per_thread = EventBufferCapacity::new(64);
+        updated
     });
-    let allocation = Allocation {
-        allocation_id: AllocationId::new(17),
-        event_thread_id: EventThreadId::new(0),
-        heap_id: HeapId::new(3),
-        heap_kind: HeapKind::General,
-        freed_after_heap_release: false,
-        address: Address::new(0x1000),
-        size: 64,
-        alignment: 16,
-    };
-    let in_place = Reallocation {
-        allocation_id: allocation.allocation_id,
-        heap_id: allocation.heap_id,
-        heap_kind: HeapKind::General,
-        old_address: allocation.address,
-        new_address: allocation.address,
-        old_size: 64,
-        new_size: 96,
-        alignment: 16,
-    };
-    let moved = Reallocation {
-        old_size: 96,
-        new_size: 4096,
-        new_address: Address::new(0x2000),
-        ..in_place
+    let allocation = Allocation::new(
+        AllocationId::new(17),
+        EventThreadId::new(0),
+        HeapId::new(3),
+        HeapKind::General,
+        Address::new(0x1000),
+    )
+    .size(64)
+    .alignment(16);
+    let in_place = Reallocation::from_allocation(allocation, allocation.address).new_size(96);
+    let moved = {
+        let mut updated = in_place;
+        updated.old_size = 96;
+        updated.new_size = 4096;
+        updated.new_address = Address::new(0x2000);
+        updated
     };
     seismograph::record(EventClass::Allocation, || Some(Record::allocation(allocation)));
     seismograph::record(EventClass::Allocation, || Some(Record::reallocation(in_place)));
     seismograph::record(EventClass::Allocation, || Some(Record::reallocation(moved)));
     seismograph::record(EventClass::Allocation, || {
-        Some(Record::deallocation(Allocation {
-            allocation_id: AllocationId::new(0x2000),
-            address: moved.new_address,
-            size: moved.new_size,
-            ..allocation
+        Some(Record::deallocation({
+            let mut updated = allocation;
+            updated.allocation_id = AllocationId::new(0x2000);
+            updated.address = moved.new_address;
+            updated.size = moved.new_size;
+            updated
         }))
     });
 
-    let capture = seismograph::snapshot(SnapshotOptions {
-        event_buffers: EventBufferDisposition::Stop,
+    let capture = seismograph::snapshot({
+        let mut constructed = SnapshotOptions::default();
+        constructed.event_buffers = EventBufferDisposition::Stop;
+        constructed
     })
     .unwrap();
     let decoded = seismograph::snapshot::decode(capture.as_bytes()).unwrap();
@@ -121,41 +116,48 @@ fn assert_invalid_format(bytes: &[u8]) {
 
 #[expect(clippy::unwrap_used, reason = "Test configuration and captures must be valid")]
 fn assert_stable_identity_sampling(allocation: Allocation, resize: Reallocation) {
-    seismograph::recorder(Configuration {
-        allocations: Policy {
-            event_sampling: EventSampling::one_in(2).unwrap(),
-            ..Policy::all(false)
-        },
-        event_capacity_per_thread: EventBufferCapacity::new(if cfg!(miri) { 64 } else { 512 }),
-        ..Configuration::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.allocations = {
+            let mut updated = Policy::enabled();
+            updated.event_sampling = EventSampling::one_in(2).unwrap();
+            updated
+        };
+        updated.event_capacity_per_thread = EventBufferCapacity::new(if cfg!(miri) { 64 } else { 512 });
+        updated
     });
     let population = if cfg!(miri) { 16 } else { 128 };
     for id in 1..=population {
         let allocation_id = AllocationId::new(id);
-        let allocation = Allocation {
-            allocation_id,
-            address: Address::new(0x1000 + id * 64),
-            ..allocation
+        let allocation = {
+            let mut updated = allocation;
+            updated.allocation_id = allocation_id;
+            updated.address = Address::new(0x1000 + id * 64);
+            updated
         };
-        let resize = Reallocation {
-            allocation_id,
-            old_address: allocation.address,
-            new_address: Address::new(0x0020_0000 + id * 4096),
-            old_size: allocation.size,
-            ..resize
+        let resize = {
+            let mut updated = resize;
+            updated.allocation_id = allocation_id;
+            updated.old_address = allocation.address;
+            updated.new_address = Address::new(0x0020_0000 + id * 4096);
+            updated.old_size = allocation.size;
+            updated
         };
         seismograph::record(EventClass::Allocation, || Some(Record::allocation(allocation)));
         seismograph::record(EventClass::Allocation, || Some(Record::reallocation(resize)));
         seismograph::record(EventClass::Allocation, || {
-            Some(Record::deallocation(Allocation {
-                address: resize.new_address,
-                size: resize.new_size,
-                ..allocation
+            Some(Record::deallocation({
+                let mut updated = allocation;
+                updated.address = resize.new_address;
+                updated.size = resize.new_size;
+                updated
             }))
         });
     }
-    let capture = seismograph::snapshot(SnapshotOptions {
-        event_buffers: EventBufferDisposition::Stop,
+    let capture = seismograph::snapshot({
+        let mut constructed = SnapshotOptions::default();
+        constructed.event_buffers = EventBufferDisposition::Stop;
+        constructed
     })
     .unwrap();
     let events = seismograph::snapshot::decode(capture.as_bytes()).unwrap().events.events;

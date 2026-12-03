@@ -7,7 +7,7 @@ use std::cell::Cell;
 use std::sync::Mutex;
 
 use seismograph::recorder::event::{EventKind, EventTimestamp};
-use seismograph::recorder::{Configuration, Policy};
+use seismograph::recorder::{Configuration, Policies, Policy};
 use seismograph::snapshot::SnapshotOptions;
 use seismograph_runtime::{Runtime, TaskIdentity, TaskOutcome, TaskProperties, WorkerMetadata, WorkerRole};
 
@@ -70,10 +70,7 @@ fn assert_task_event(
 }
 
 fn enable_recording() {
-    seismograph::recorder(Configuration {
-        runtime_tasks: Policy::all(false),
-        ..Configuration::default()
-    });
+    seismograph::recorder(Configuration::new().policies(Policies::new().runtime_tasks(Policy::all(false))));
 }
 
 #[test]

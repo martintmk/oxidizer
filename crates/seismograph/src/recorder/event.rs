@@ -29,11 +29,30 @@ pub enum EventClass {
     Cache,
 }
 
+impl EventPayload {
+    pub(crate) fn is_valid_for(self, kind: EventKind) -> bool {
+        if kind == EventKind::Reallocation {
+            matches!(self, Self::Reallocation(_))
+        } else if matches!(kind, EventKind::Allocation | EventKind::Deallocation) {
+            matches!(self, Self::Allocation(_))
+        } else if kind == EventKind::ChannelHighWatermark || kind.class() == EventClass::Cache {
+            matches!(self, Self::Numeric(_))
+        } else if kind.is_runtime() {
+            matches!(self, Self::Runtime(_))
+        } else if kind.is_io() {
+            matches!(self, Self::Io(_))
+        } else {
+            matches!(self, Self::Object(_))
+        }
+    }
+}
+
 macro_rules! identifier {
     ($name:ident, $description:literal) => {
         #[doc = $description]
-        #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
+        #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
         #[repr(transparent)]
+        #[non_exhaustive]
         pub struct $name(u64);
 
         impl $name {
@@ -65,6 +84,7 @@ impl ObjectId {
 /// Historical process address retained for offline analysis.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(transparent)]
+#[non_exhaustive]
 pub struct Address(u64);
 
 impl Address {
@@ -90,9 +110,18 @@ impl Address {
 /// Timestamp from the process-wide seismograph monotonic clock.
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, Ord, PartialEq, PartialOrd)]
 #[repr(transparent)]
+#[non_exhaustive]
 pub struct EventTimestamp(u64);
 
 impl EventTimestamp {
+    /// Creates a timestamp with zero ticks.
+    ///
+    /// Use [`Self::now`] to read the current event clock.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(0)
+    }
+
     /// Reconstructs a timestamp from its fixed-width tick representation.
     #[must_use]
     pub const fn from_ticks(ticks: u64) -> Self {
@@ -207,6 +236,7 @@ impl EventClock {
 
 /// Backtrace behavior requested by an event producer.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum BacktraceCapture {
     /// Follows the process-wide recorder configuration.
     #[default]
@@ -782,11 +812,27 @@ impl EventKind {
 
 /// Numeric measurement associated with an instrumented object.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct NumericEvent {
     /// Identity of the measured object.
     pub object_id: ObjectId,
     /// Numeric value observed for the object.
     pub value: u64,
+}
+
+impl NumericEvent {
+    /// Creates a zero-valued numeric measurement for an object.
+    #[must_use]
+    pub const fn new(object_id: ObjectId) -> Self {
+        Self { object_id, value: 0 }
+    }
+
+    /// Sets the numeric measurement value.
+    #[must_use]
+    pub const fn value(mut self, value: u64) -> Self {
+        self.value = value;
+        self
+    }
 }
 
 /// Fixed-shape payload carried by one event.
@@ -801,14 +847,51 @@ pub enum EventPayload {
     Allocation(Allocation),
     /// Old and new storage for one successful allocation resize.
     Reallocation(Reallocation),
-    /// Runtime, worker, task, transfer, or I/O context.
+    /// Runtime, worker, task, or transfer context.
     Runtime(RuntimeEvent),
     /// I/O resource, operation, and buffer context.
     Io(IoEvent),
 }
 
+impl From<ObjectId> for EventPayload {
+    fn from(value: ObjectId) -> Self {
+        Self::Object(value)
+    }
+}
+
+impl From<NumericEvent> for EventPayload {
+    fn from(value: NumericEvent) -> Self {
+        Self::Numeric(value)
+    }
+}
+
+impl From<Allocation> for EventPayload {
+    fn from(value: Allocation) -> Self {
+        Self::Allocation(value)
+    }
+}
+
+impl From<Reallocation> for EventPayload {
+    fn from(value: Reallocation) -> Self {
+        Self::Reallocation(value)
+    }
+}
+
+impl From<RuntimeEvent> for EventPayload {
+    fn from(value: RuntimeEvent) -> Self {
+        Self::Runtime(value)
+    }
+}
+
+impl From<IoEvent> for EventPayload {
+    fn from(value: IoEvent) -> Self {
+        Self::Io(value)
+    }
+}
+
 /// One retained runtime event.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Event {
     /// Identifier assigned to the thread-local event recorder.
     pub thread_id: ThreadId,
@@ -825,6 +908,36 @@ pub struct Event {
 }
 
 impl Event {
+    /// Creates a retained event without captured stack frames.
+    ///
+    /// The caller must supply a payload that matches `kind`. Snapshot encoding
+    /// rejects mismatched event kinds and payloads.
+    #[must_use]
+    pub fn new(thread_id: ThreadId, sequence: EventSequence, kind: EventKind, payload: impl Into<EventPayload>) -> Self {
+        Self {
+            thread_id,
+            sequence,
+            timestamp: EventTimestamp::new(),
+            kind,
+            payload: payload.into(),
+            call_stack: Vec::new(),
+        }
+    }
+
+    /// Sets the process-monotonic timestamp.
+    #[must_use]
+    pub fn timestamp(mut self, timestamp: EventTimestamp) -> Self {
+        self.timestamp = timestamp;
+        self
+    }
+
+    /// Sets captured instruction-pointer frames.
+    #[must_use]
+    pub fn call_stack(mut self, call_stack: Vec<Address>) -> Self {
+        self.call_stack = call_stack;
+        self
+    }
+
     /// Returns an object identity for object and numeric events.
     #[must_use]
     pub const fn object_id(&self) -> Option<ObjectId> {
@@ -951,6 +1064,7 @@ impl EventKind {
 /// Exited-thread buffers are retained within a bounded process-wide memory
 /// budget until a snapshot consumes them.
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Events {
     /// Clock shared by all timestamps in this collection.
     pub clock: EventClock,
@@ -966,21 +1080,32 @@ pub struct Events {
     pub events: Vec<Event>,
 }
 
-impl Default for Events {
-    fn default() -> Self {
+impl Events {
+    /// Creates an empty event collection with an unspecified clock.
+    ///
+    /// Set [`Self::clock`] to [`EventClock::CURRENT`] before snapshot encoding.
+    #[must_use]
+    pub const fn new() -> Self {
         Self {
             clock: EventClock::Unspecified,
             total_events: 0,
             lost_events: 0,
-            recording: super::Policies::default(),
+            recording: super::Policies::new(),
             threads: Vec::new(),
             events: Vec::new(),
         }
     }
 }
 
+impl Default for Events {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Event data constructed only when runtime telemetry is enabled.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub struct Record {
     pub(super) timestamp: EventTimestamp,
     pub(super) kind: EventKind,

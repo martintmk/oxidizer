@@ -101,10 +101,11 @@ use seismograph_runtime::{
     Runtime, TaskIdentity, TaskOutcome, TaskProperties, WorkerMetadata, WorkerRole,
 };
 
-seismograph::recorder(seismograph::recorder::Configuration {
-    runtime_tasks: seismograph::recorder::Policy::all(false),
-    ..seismograph::recorder::Configuration::default()
-});
+let configuration = seismograph::recorder::Configuration::new().policies(
+    seismograph::recorder::Policies::new()
+        .runtime_tasks(seismograph::recorder::Policy::enabled()),
+);
+seismograph::recorder(configuration);
 let runtime = Runtime::builder("primary").configured_workers(1).build();
 let worker = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
 let identity = TaskIdentity::from_location(std::panic::Location::caller());
@@ -123,7 +124,7 @@ assert!(poll.finished(Some(TaskOutcome::Completed)).is_none());
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_runtime">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbm2N8TwkMg9Ybr5UySs3pu68bA59tEeI3aV4b_g6vplfKHqNhZIKCa3NlaXNtb2dyYXBoZTAuNi4wgnNzZWlzbW9ncmFwaF9ydW50aW1lZTAuNi4w
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbM_ayS3ZKwFIbxCQzFjH_n10b45yBgL4CI5sbzDBBR3u5DsNhZIKCa3NlaXNtb2dyYXBoZTAuNi4wgnNzZWlzbW9ncmFwaF9ydW50aW1lZTAuNi4w
  [__link0]: https://crates.io/crates/seismograph/0.6.0
  [__link1]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=RuntimeBuilder
  [__link10]: https://docs.rs/seismograph_runtime/0.6.0/seismograph_runtime/?search=Runtime::async_task

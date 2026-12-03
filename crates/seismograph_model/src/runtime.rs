@@ -2477,7 +2477,7 @@ mod tests {
     use std::sync::Arc;
     use std::time::Duration;
 
-    use seismograph::recorder::event::{Event, EventKind, EventPayload, EventSequence, EventTimestamp, Events, NumericEvent, ObjectId};
+    use seismograph::recorder::event::{Event, EventKind, EventSequence, EventTimestamp, NumericEvent, ObjectId};
     use seismograph::recorder::runtime::{RuntimeEvent, RuntimeId, TaskId, WorkerId};
     use seismograph::recorder::thread::ThreadId;
     use seismograph::recorder::{Policies, Policy};
@@ -2499,17 +2499,13 @@ mod tests {
 
     #[test]
     fn defensive_runtime_builder_paths_keep_invalid_internal_evidence_out() {
-        let ordinary = Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(1),
-            timestamp: EventTimestamp::from_ticks(1),
-            kind: EventKind::CacheHit,
-            payload: EventPayload::Numeric(NumericEvent {
-                object_id: ObjectId::new(1),
-                value: 0,
-            }),
-            call_stack: Vec::new(),
-        };
+        let ordinary = Event::new(
+            ThreadId::new(1),
+            EventSequence::new(1),
+            EventKind::CacheHit,
+            NumericEvent::new(ObjectId::new(1)),
+        )
+        .timestamp(EventTimestamp::from_ticks(1));
         let ordinary_storage = storage(vec![ordinary]);
         let builder = Builder {
             source: None,
@@ -2520,21 +2516,17 @@ mod tests {
         };
         assert!(builder.finish(&ordinary_storage, 1).runtimes().is_empty());
 
-        let runtime = |sequence, kind| Event {
-            thread_id: ThreadId::new(1),
-            sequence: EventSequence::new(sequence),
-            timestamp: EventTimestamp::from_ticks(sequence * 10),
-            kind,
-            payload: EventPayload::Runtime(RuntimeEvent {
-                runtime_id: RuntimeId::from_raw(1).unwrap(),
-                worker_id: WorkerId::from_raw(1),
-                type_id: None,
-                subject_id: 1,
-                related_id: 0,
-                value_0: if kind == EventKind::BlockingTaskCompleted { 10 } else { 0 },
-                value_1: 0,
-            }),
-            call_stack: Vec::new(),
+        let runtime = |sequence, kind| {
+            Event::new(
+                ThreadId::new(1),
+                EventSequence::new(sequence),
+                kind,
+                RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
+                    .worker_id(WorkerId::from_raw(1).unwrap())
+                    .subject_id(1)
+                    .value_0(if kind == EventKind::BlockingTaskCompleted { 10 } else { 0 }),
+            )
+            .timestamp(EventTimestamp::from_ticks(sequence * 10))
         };
         let storage = storage(vec![
             runtime(1, EventKind::BlockingTaskStarted),
@@ -2542,10 +2534,7 @@ mod tests {
         ]);
         let builder = Builder {
             source: None,
-            recording: Policies {
-                runtime_tasks: Policy::all(false),
-                ..Policies::default()
-            },
+            recording: Policies::new().runtime_tasks(Policy::all(false)),
             event_indices_by_thread: BTreeMap::new(),
             runtime_event_indices: vec![0, 1],
             observed_events: 0,
@@ -2605,14 +2594,9 @@ mod tests {
     }
 
     fn storage(events: Vec<Event>) -> Arc<crate::capture::Storage> {
-        let model = crate::Model::from_snapshot(DecodedSnapshot {
-            events: Events {
-                events,
-                ..Events::default()
-            },
-            ..DecodedSnapshot::default()
-        })
-        .unwrap();
+        let mut snapshot = DecodedSnapshot::new();
+        snapshot.events.events = events;
+        let model = crate::Model::from_snapshot(snapshot).unwrap();
         Arc::clone(&model.capture().events().storage)
     }
 }

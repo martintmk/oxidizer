@@ -9,9 +9,10 @@ use seismograph::recorder::{Configuration, Policy};
 use seismograph_runtime::{Runtime, TaskIdentity, TaskOutcome, TaskProperties, WorkerMetadata, WorkerRole};
 
 fn main() {
-    seismograph::recorder(Configuration {
-        runtime_tasks: Policy::all(false),
-        ..Configuration::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.runtime_tasks = Policy::enabled();
+        updated
     });
 
     let runtime = Runtime::builder("task-flow").configured_workers(2).build();

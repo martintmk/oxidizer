@@ -19,13 +19,15 @@ use seismograph::recorder::Configuration;
 rallocator::rallocator!();
 
 fn main() {
-    seismograph::recorder(Configuration {
-        allocations: seismograph::recorder::Policy {
-            enabled: true,
-            capture_backtraces: true,
-            ..Default::default()
-        },
-        ..Default::default()
+    seismograph::recorder({
+        let mut updated = Configuration::default();
+        updated.policies.allocations = {
+            let mut updated = seismograph::recorder::Policy::default();
+            updated.enabled = true;
+            updated.capture_backtraces = true;
+            updated
+        };
+        updated
     });
 
     let workers: Vec<_> = (0..4)

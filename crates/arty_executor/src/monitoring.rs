@@ -179,9 +179,10 @@ mod tests {
     #[test]
     fn monitoring_states_cover_silent_recorded_and_cancelled_transitions() {
         let _recording = RECORDER_TEST_LOCK.lock().unwrap();
-        seismograph::recorder(Configuration {
-            runtime_tasks: Policy::all(false),
-            ..Configuration::default()
+        seismograph::recorder({
+            let mut updated = Configuration::default();
+            updated.policies.runtime_tasks = Policy::enabled();
+            updated
         });
         let runtime = Runtime::builder("executor-monitoring-states").build();
         let worker = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
@@ -273,9 +274,10 @@ mod tests {
     #[test]
     fn monitored_cancellation_synthesizes_only_for_discarded_lifecycle() {
         let _recording = RECORDER_TEST_LOCK.lock().unwrap();
-        seismograph::recorder(Configuration {
-            runtime_tasks: Policy::all(false),
-            ..Configuration::default()
+        seismograph::recorder({
+            let mut updated = Configuration::default();
+            updated.policies.runtime_tasks = Policy::enabled();
+            updated
         });
         let runtime = Runtime::builder("executor-monitored-cancellation").build();
         let worker = runtime.async_worker(WorkerMetadata::new(WorkerRole::Core));
