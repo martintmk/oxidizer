@@ -46,7 +46,7 @@ impl MonitoringState for Unmonitored {
     }
 
     fn cancelled(&mut self, identity: TaskIdentity, shared: &ExecutorShared, recorded_poll: bool) {
-        if recorded_poll && let Some(task) = task(identity, shared) {
+        if recorded_poll && let Some(mut task) = task(identity, shared) {
             task.complete(TaskOutcome::Cancelled);
         }
     }
@@ -61,62 +61,38 @@ fn task(identity: TaskIdentity, shared: &ExecutorShared) -> Option<Task> {
 
 #[derive(Debug)]
 pub(crate) struct Monitored {
-    task: Option<Task>,
+    task: Task,
 }
 
 impl Monitored {
     pub(crate) const fn new(task: Task) -> Self {
-        Self { task: Some(task) }
+        Self { task }
     }
 }
 
 impl MonitoringState for Monitored {
     fn poll_recorded_started(&mut self, _identity: TaskIdentity, _shared: &ExecutorShared, ready_at: Option<EventTimestamp>) {
-        let task = self.task.as_mut().expect("a live monitored task retains its lifecycle handle");
         if let Some(ready_at) = ready_at {
-            task.ready(ready_at);
+            self.task.ready(ready_at);
         }
-        task.poll_started();
+        self.task.poll_started();
     }
 
     fn poll_recorded_finished(&mut self, _identity: TaskIdentity, _shared: &ExecutorShared, outcome: Option<TaskOutcome>) {
+        self.task.poll_finished();
         if let Some(outcome) = outcome {
-            let mut task = self.task.take().expect("a terminal monitored poll retains its lifecycle handle");
-            task.poll_finished();
-            task.complete(outcome);
-        } else {
-            self.task
-                .as_mut()
-                .expect("a pending monitored poll retains its lifecycle handle")
-                .poll_finished();
+            self.task.complete(outcome);
         }
     }
 
     fn cancelled(&mut self, _: TaskIdentity, _: &ExecutorShared, _: bool) {
-        let Some(task) = self.task.take() else {
-            return;
-        };
-        task.complete(TaskOutcome::Cancelled);
+        self.task.complete(TaskOutcome::Cancelled);
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{Monitored, MonitoringState as _, Unmonitored};
-
-    #[test]
-    fn cancelling_an_empty_monitored_state_is_a_noop() {
-        let mut state = Monitored { task: None };
-        let shared = crate::ExecutorShared::new_with_monitoring(
-            std::task::Waker::noop().clone(),
-            std::thread::current().id(),
-            crate::PanicPolicy::IGNORE,
-            None,
-        );
-        let identity = seismograph_runtime::TaskIdentity::from_location(std::panic::Location::caller());
-
-        state.cancelled(identity, &shared, false);
-    }
+    use super::{MonitoringState as _, Unmonitored};
 
     #[test]
     fn unmonitored_poll_hooks_ignore_disabled_runtimes() {

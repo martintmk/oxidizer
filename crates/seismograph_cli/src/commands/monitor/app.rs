@@ -866,8 +866,8 @@ pub(super) enum RuntimeWorkerSort {
     Unparks,
     MedianPoll,
     MaxPoll,
-    AverageScheduling,
-    MaximumScheduling,
+    AveragePollDelay,
+    MaximumPollDelay,
     Runs,
     Succeeded,
     Canceled,
@@ -910,7 +910,7 @@ impl GroupHistogram {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RuntimeTaskTypeSort {
-    SpawnedAt,
+    Location,
     BodySize,
     Total,
     Live,
@@ -936,7 +936,7 @@ pub(super) enum RuntimeTaskRowSort {
 pub(super) enum TaskPollSort {
     Order,
     Duration,
-    SchedulingDelay,
+    PollDelay,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2693,8 +2693,8 @@ fn cycle_runtime_sort(view: &mut RuntimeViewState, forward: bool) {
                     RuntimeWorkerSort::Unparks,
                     RuntimeWorkerSort::MedianPoll,
                     RuntimeWorkerSort::MaxPoll,
-                    RuntimeWorkerSort::AverageScheduling,
-                    RuntimeWorkerSort::MaximumScheduling,
+                    RuntimeWorkerSort::AveragePollDelay,
+                    RuntimeWorkerSort::MaximumPollDelay,
                     RuntimeWorkerSort::Runs,
                     RuntimeWorkerSort::Succeeded,
                     RuntimeWorkerSort::Canceled,
@@ -2711,7 +2711,7 @@ fn cycle_runtime_sort(view: &mut RuntimeViewState, forward: bool) {
             view.task_type_sort = cycle(
                 view.task_type_sort,
                 &[
-                    RuntimeTaskTypeSort::SpawnedAt,
+                    RuntimeTaskTypeSort::Location,
                     RuntimeTaskTypeSort::BodySize,
                     RuntimeTaskTypeSort::Total,
                     RuntimeTaskTypeSort::Live,
@@ -2775,7 +2775,7 @@ pub(super) fn sorted_task_poll_orders(task: &super::data::RuntimeTaskSummary, vi
                 .end
                 .saturating_sub(left.interval.start)
                 .cmp(&right.interval.end.saturating_sub(right.interval.start)),
-            TaskPollSort::SchedulingDelay => compare_scheduling_delays(left.scheduling_delay_nanos, right.scheduling_delay_nanos),
+            TaskPollSort::PollDelay => compare_poll_delays(left.poll_delay, right.poll_delay),
         };
         let ordering = if view.poll_descending { ordering.reverse() } else { ordering };
         ordering.then_with(|| left_order.cmp(right_order))
@@ -2783,7 +2783,7 @@ pub(super) fn sorted_task_poll_orders(task: &super::data::RuntimeTaskSummary, vi
     polls.into_iter().map(|(order, _)| order).collect()
 }
 
-fn compare_scheduling_delays(left: Option<u64>, right: Option<u64>) -> std::cmp::Ordering {
+fn compare_poll_delays(left: Option<std::time::Duration>, right: Option<std::time::Duration>) -> std::cmp::Ordering {
     match (left, right) {
         (Some(left), Some(right)) => left.cmp(&right),
         (Some(_), None) => std::cmp::Ordering::Less,
@@ -2873,7 +2873,7 @@ fn handle_task_polls_key(code: KeyCode, view: &mut RuntimeViewState, task: &supe
     if matches!(code, KeyCode::Char('[' | ']')) {
         view.poll_sort = cycle(
             view.poll_sort,
-            &[TaskPollSort::Order, TaskPollSort::Duration, TaskPollSort::SchedulingDelay],
+            &[TaskPollSort::Order, TaskPollSort::Duration, TaskPollSort::PollDelay],
             code == KeyCode::Char(']'),
         );
         view.poll_descending = false;

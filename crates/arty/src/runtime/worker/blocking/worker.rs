@@ -14,13 +14,13 @@ use seismograph_runtime::TaskIdentity;
 use thread_aware::Thread;
 
 use crate::runtime::config::RuntimeName;
-use crate::runtime::monitoring::{BlockingJob, LateWorkers};
+use crate::runtime::monitoring::LateWorkers;
 use crate::runtime::shutdown::{Shutdown, ShutdownState};
 use crate::runtime::threads::{BlockingTask, SharedPool};
 use crate::runtime::worker::blocking::queue::{Queue, QueuedJob};
 use crate::runtime::worker::blocking::{LocalWorker, PoolIdentity};
 use crate::task::handle::{JoinHandle, JoinHandlePool};
-use crate::task::preparation::{SpawnOptions, prepare_blocking};
+use crate::task::preparation::{BlockingJob, SpawnOptions, prepare_blocking};
 
 const ERR_POISONED_LOCK: &str = "poisoned lock - cannot continue execution because security and privacy guarantees can no longer be upheld";
 
@@ -91,7 +91,7 @@ impl JoinableThreadPool {
         F: FnOnce() + Send + 'static,
     {
         self.enqueue(QueuedJob {
-            body: BlockingJob::Plain(Box::new(job)),
+            body: Box::new(job),
             shutdown: None,
             forwarded: None,
         })
@@ -147,7 +147,7 @@ impl JoinableThreadPool {
                     if let Some(attached_tx) = attached_tx {
                         attached_tx.send(()).expect("the blocking pool owns the worker startup receiver");
                     }
-                    while let Some(mut job) = receiver.pop() {
+                    while let Some(job) = receiver.pop() {
                         active_count.fetch_add(1, Ordering::SeqCst);
                         queued_count.fetch_sub(1, Ordering::SeqCst);
                         let canceled = job
@@ -155,12 +155,13 @@ impl JoinableThreadPool {
                             .as_ref()
                             .is_some_and(|shutdown| matches!(shutdown.state(), ShutdownState::Started));
                         let outcome = match &job.forwarded {
-                            None => {
-                                if !canceled {
-                                    job.body.started();
+                            None => std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                if canceled {
+                                    drop(job.body);
+                                } else {
+                                    (job.body)();
                                 }
-                                job.body.run(canceled)
-                            }
+                            })),
                             Some(pool) => BlockingTask::run_forwarded(job.body, pool, canceled),
                         };
                         active_count.fetch_sub(1, Ordering::SeqCst);
@@ -301,10 +302,8 @@ impl Worker {
 
     /// Gives `task` to an application pool.
     #[cold]
-    fn submit_custom(pool: &SharedPool, mut task: BlockingJob, runtime_shutdown: &Shutdown, worker: Option<&Thread>) {
+    fn submit_custom(pool: &SharedPool, task: BlockingJob, runtime_shutdown: &Shutdown, worker: Option<&Thread>) {
         let context = pool.context();
-        // The queue of an application pool is not visible, so the job counts as queued from now on.
-        task.enqueue(0);
         // Only a pool that monitoring records needs the context.
         let context = context.monitoring().is_enabled().then(|| std::sync::Arc::clone(context));
         pool.execute_blocking(BlockingTask::new(task, runtime_shutdown.clone(), context, worker.cloned()));
@@ -389,7 +388,7 @@ impl Pool {
         F: FnOnce() + Send + 'static,
     {
         self.enqueue(QueuedJob {
-            body: BlockingJob::Plain(Box::new(f)),
+            body: Box::new(f),
             shutdown: None,
             forwarded: None,
         })
@@ -548,7 +547,7 @@ mod tests {
         pool.shutdown_and_join();
 
         assert!(!queue.push(super::QueuedJob {
-            body: super::BlockingJob::Plain(Box::new(|| {})),
+            body: Box::new(|| {}),
             shutdown: None,
             forwarded: None,
         }));
@@ -715,7 +714,7 @@ mod tests {
             .store(Pool::MAX_TASKS_PER_THREAD * 2, Ordering::SeqCst);
 
         pool.execute_job(crate::runtime::threads::BlockingTask::new(
-            crate::runtime::monitoring::BlockingJob::Plain(Box::new(|| {})),
+            Box::new(|| {}),
             Shutdown::default(),
             None,
             None,

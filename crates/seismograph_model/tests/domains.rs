@@ -22,7 +22,6 @@ use seismograph_runtime::snapshot::RuntimeState;
 fn blocking_task_events_have_labels_but_are_not_primitive_operations() {
     let kinds = [
         EventKind::BlockingTaskSpawned,
-        EventKind::BlockingTaskEnqueued,
         EventKind::BlockingTaskStarted,
         EventKind::BlockingTaskCompleted,
         EventKind::BlockingTaskCanceled,
@@ -32,7 +31,6 @@ fn blocking_task_events_have_labels_but_are_not_primitive_operations() {
         kinds.map(|kind| kind.label().unwrap()),
         [
             "blocking task spawned",
-            "blocking task enqueued",
             "blocking task started",
             "blocking task completed",
             "blocking task canceled",
@@ -240,7 +238,7 @@ fn hotspot_labels_cover_the_complete_supported_catalog() {
             FindingKind::Contention,
             FindingKind::SlowTaskPoll,
             FindingKind::LongAsyncPoll,
-            FindingKind::LongSchedulingDelay,
+            FindingKind::LongPollDelay,
             FindingKind::BlockingQueue,
             FindingKind::CacheErrors,
             FindingKind::CacheMisses,
@@ -252,8 +250,8 @@ fn hotspot_labels_cover_the_complete_supported_catalog() {
             "Contention",
             "Frequent slow polls",
             "Long async polls",
-            "Long scheduling delays",
-            "Blocking queue delay",
+            "Long poll delays",
+            "Blocking queue time",
             "Cache errors",
             "Cache misses",
             "I/O failures",

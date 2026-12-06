@@ -13,8 +13,6 @@ use crate::{TaskIdentity, TaskOutcome, TaskProperties};
 pub struct Task {
     identity: TaskIdentity,
     runtime: RuntimeId,
-    body_size: u64,
-    enqueued_at: Option<EventTimestamp>,
     ready_at: Option<EventTimestamp>,
     last_poll_finished_at: Option<EventTimestamp>,
     cancel_on_drop: bool,
@@ -30,8 +28,6 @@ impl Task {
         Self {
             identity,
             runtime,
-            body_size: 0,
-            enqueued_at: None,
             ready_at: None,
             last_poll_finished_at: None,
             cancel_on_drop: false,
@@ -48,12 +44,12 @@ impl Task {
             return;
         }
         let properties = properties();
-        self.body_size = encode_body_size(properties.body_size);
+        let body_size = encode_body_size(properties.body_size);
         self.record_observation(
             EventTimestamp::now(),
             EventKind::TaskSpawned,
             properties.parent.map_or(0, TaskId::get),
-            self.body_size,
+            body_size,
             BacktraceCapture::Configured,
         );
     }
@@ -63,43 +59,6 @@ impl Task {
     #[must_use]
     pub const fn identity(&self) -> TaskIdentity {
         self.identity
-    }
-
-    /// Records the task entering a queue.
-    #[inline]
-    pub fn enqueued(&mut self, queue_len: u64) {
-        self.cancel_on_drop = true;
-        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "record_observation independently skips recording when RuntimeTask is disabled, so this guard only avoids reading EventTimestamp::now().")]
-        if !is_enabled(EventClass::RuntimeTask) {
-            return;
-        }
-        let at = EventTimestamp::now();
-        self.enqueued_at = Some(at);
-        self.record_observation(at, EventKind::TaskEnqueued, 0, queue_len, BacktraceCapture::Configured);
-    }
-
-    /// Records that an executor materialized this task future for registration.
-    #[inline]
-    #[expect(
-        clippy::needless_pass_by_ref_mut,
-        reason = "public lifecycle mutation methods intentionally use a consistent mutable receiver"
-    )]
-    pub fn materialized(&mut self) {
-        seismograph::record(EventClass::RuntimeTask, || {
-            let at = EventTimestamp::now();
-            let queue_duration = self
-                .enqueued_at
-                .map_or(0, |enqueued_at| crate::runtime::duration_nanos(at, enqueued_at));
-            Some(runtime_record(
-                at,
-                EventKind::TaskMaterialized,
-                self,
-                0,
-                queue_duration,
-                self.body_size,
-                BacktraceCapture::Never,
-            ))
-        });
     }
 
     /// Records that the task became ready for another poll.
@@ -157,7 +116,7 @@ impl Task {
     /// returns or panics, so snapshot models associate the outcome with that
     /// poll.
     #[inline]
-    pub fn complete(mut self, outcome: TaskOutcome) {
+    pub fn complete(&mut self, outcome: TaskOutcome) {
         self.record_terminal(outcome);
         self.cancel_on_drop = false;
     }

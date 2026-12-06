@@ -3,7 +3,7 @@ source: crates/seismograph_cli/src/commands/monitor/runtime_task_detail_ui.rs
 expression: buffer_text(&terminal)
 ---
 160x20
-┌ Task Details · #1┐┌ Stack Trace ─────┐┌ Polls ───────────────────────────────┐┌ Poll duration ───────────────────────┐┌ Scheduling delay ────────────────────┐
+┌ Task Details · #1┐┌ Stack Trace ─────┐┌ Polls ───────────────────────────────┐┌ Poll duration ───────────────────────┐┌ Poll delay ──────────────────────────┐
 │Spawn hierarchy   ││Backtrace         ││This is not an asynchronous task.     ││This is not an asynchronous task.     ││This is not an asynchronous task.     │
 │  0  #12          ││unavailable for   ││                                      ││                                      ││                                      │
 │blocking.rs:5:4   ││this task.        ││                                      ││                                      ││                                      │
@@ -12,7 +12,7 @@ expression: buffer_text(&terminal)
 │Started           ││                  ││                                      ││                                      ││                                      │
 │: no              ││                  ││                                      ││                                      ││                                      │
 │Timing            ││                  ││                                      ││                                      ││                                      │
-│Queue wait        ││                  ││                                      ││                                      ││                                      │
+│Queue time        ││                  ││                                      ││                                      ││                                      │
 │: -               ││                  ││                                      ││                                      ││                                      │
 │Execution         ││                  ││                                      ││                                      ││                                      │
 │duration: -       ││                  ││                                      ││                                      ││                                      │

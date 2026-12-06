@@ -334,26 +334,6 @@ pub enum EventKind {
     ///   The size excludes runtime wrappers and separate allocations.
     /// - `value_1`: Zero.
     TaskSpawned,
-    /// An asynchronous task was enqueued for execution.
-    ///
-    /// Values:
-    ///
-    /// - `type_id`: Task type descriptor.
-    /// - `subject_id`: Task identity.
-    /// - `related_id`: Zero.
-    /// - `value_0`: Queue length before the runtime adds the task.
-    /// - `value_1`: Zero.
-    TaskEnqueued,
-    /// An executor materialized an asynchronous task future for registration.
-    ///
-    /// Values:
-    ///
-    /// - `type_id`: Task type descriptor.
-    /// - `subject_id`: Task identity.
-    /// - `related_id`: Zero.
-    /// - `value_0`: Queue duration in nanoseconds.
-    /// - `value_1`: Inline body size in bytes. Zero means unknown or zero-byte.
-    TaskMaterialized,
     /// A task poll began.
     ///
     /// Values:
@@ -505,16 +485,6 @@ pub enum EventKind {
     /// - `value_0`: Inline body size in bytes. Zero means unknown or zero-byte.
     /// - `value_1`: Zero.
     BlockingTaskSpawned,
-    /// A blocking task was enqueued for execution.
-    ///
-    /// Values:
-    ///
-    /// - `type_id`: Task type descriptor.
-    /// - `subject_id`: Task identity.
-    /// - `related_id`: Zero.
-    /// - `value_0`: Queue length before the runtime adds the task.
-    /// - `value_1`: Zero.
-    BlockingTaskEnqueued,
     /// A blocking task began execution.
     ///
     /// Values:
@@ -522,7 +492,8 @@ pub enum EventKind {
     /// - `type_id`: Task type descriptor.
     /// - `subject_id`: Task identity.
     /// - `related_id`: Zero.
-    /// - `value_0`: Queue duration in nanoseconds.
+    /// - `value_0`: Zero. Consumers derive queue time from spawn and start
+    ///   timestamps.
     /// - `value_1`: Inline body size in bytes. Zero means unknown or zero-byte.
     BlockingTaskStarted,
     /// A blocking task completed successfully.
@@ -602,8 +573,6 @@ impl EventKind {
             Self::WorkerParked => 37,
             Self::WorkerUnparked => 38,
             Self::TaskSpawned => 39,
-            Self::TaskEnqueued => 40,
-            Self::TaskMaterialized => 41,
             Self::TaskPollStarted => 42,
             Self::TaskPollFinished => 43,
             Self::TaskCompleted => 44,
@@ -646,7 +615,6 @@ impl EventKind {
             Self::NotifyContention => 85,
             Self::NotifySignal => 86,
             Self::BlockingTaskSpawned => 88,
-            Self::BlockingTaskEnqueued => 89,
             Self::BlockingTaskStarted => 90,
             Self::BlockingTaskCompleted => 91,
             Self::BlockingTaskCanceled => 92,
@@ -699,8 +667,6 @@ impl EventKind {
             37 => Some(Self::WorkerParked),
             38 => Some(Self::WorkerUnparked),
             39 => Some(Self::TaskSpawned),
-            40 => Some(Self::TaskEnqueued),
-            41 => Some(Self::TaskMaterialized),
             42 => Some(Self::TaskPollStarted),
             43 => Some(Self::TaskPollFinished),
             44 => Some(Self::TaskCompleted),
@@ -741,7 +707,6 @@ impl EventKind {
             83 => Some(Self::TaskReady),
             87 => Some(Self::Reallocation),
             88 => Some(Self::BlockingTaskSpawned),
-            89 => Some(Self::BlockingTaskEnqueued),
             90 => Some(Self::BlockingTaskStarted),
             91 => Some(Self::BlockingTaskCompleted),
             92 => Some(Self::BlockingTaskCanceled),
@@ -763,16 +728,13 @@ impl EventKind {
                 | Self::WorkerParked
                 | Self::WorkerUnparked
                 | Self::TaskSpawned
-                | Self::TaskEnqueued
                 | Self::TaskReady
-                | Self::TaskMaterialized
                 | Self::TaskPollStarted
                 | Self::TaskPollFinished
                 | Self::TaskCompleted
                 | Self::TaskCanceled
                 | Self::TaskPanicked
                 | Self::BlockingTaskSpawned
-                | Self::BlockingTaskEnqueued
                 | Self::BlockingTaskStarted
                 | Self::BlockingTaskCompleted
                 | Self::BlockingTaskCanceled
@@ -999,16 +961,13 @@ impl EventKind {
             | Self::WorkerParked
             | Self::WorkerUnparked
             | Self::TaskSpawned
-            | Self::TaskEnqueued
             | Self::TaskReady
-            | Self::TaskMaterialized
             | Self::TaskPollStarted
             | Self::TaskPollFinished
             | Self::TaskCompleted
             | Self::TaskCanceled
             | Self::TaskPanicked
             | Self::BlockingTaskSpawned
-            | Self::BlockingTaskEnqueued
             | Self::BlockingTaskStarted
             | Self::BlockingTaskCompleted
             | Self::BlockingTaskCanceled
@@ -1334,11 +1293,11 @@ mod tests {
 
     #[test]
     fn every_event_kind_round_trips_its_stable_wire_value() {
-        for value in (1..=49).chain(54..=93) {
+        for value in (1..=39).chain(42..=49).chain(54..=88).chain(90..=93) {
             let kind = EventKind::from_wire_value(value).unwrap();
             assert_eq!(kind.wire_value(), value);
         }
-        for value in [0, 50, 51, 52, 53] {
+        for value in [0, 40, 41, 50, 51, 52, 53, 89] {
             assert_eq!(EventKind::from_wire_value(value), None);
         }
     }

@@ -61,9 +61,9 @@ struct WorkerRow {
     unparks: u64,
     median_poll: Option<u64>,
     maximum_poll: Option<u64>,
-    average_scheduling: Option<u64>,
-    maximum_scheduling: Option<u64>,
-    scheduling_samples: u64,
+    average_poll_delay: Option<u64>,
+    maximum_poll_delay: Option<u64>,
+    poll_delay_samples: u64,
     runs: u64,
     succeeded: u64,
     canceled: u64,
@@ -304,7 +304,7 @@ pub(super) fn draw(
                 blocking.succeeded = outcomes.completed;
                 blocking.canceled = outcomes.canceled;
                 blocking.panicked = outcomes.panicked;
-                blocking.queue_time = duration_summary(worker.task_groups().iter().flat_map(TaskGroup::queue_delays).copied());
+                blocking.queue_time = duration_summary(worker.task_groups().iter().flat_map(TaskGroup::queue_times).copied());
                 blocking.execution_time = duration_summary(worker.task_groups().iter().flat_map(TaskGroup::execution_durations).copied());
                 let thread_name = worker
                     .thread_id()
@@ -330,9 +330,9 @@ pub(super) fn draw(
                         task_types: worker.task_groups().len(),
                         metrics,
                         blocking,
-                        scheduling_time: duration_summary(worker.task_groups().iter().flat_map(TaskGroup::scheduling_delays).copied()),
-                        scheduling_samples: scheduling,
-                        ready_time: duration_summary(worker.task_groups().iter().flat_map(TaskGroup::scheduling_delays).copied()),
+                        poll_delay: duration_summary(worker.task_groups().iter().flat_map(TaskGroup::poll_delays).copied()),
+                        poll_delay_samples: scheduling,
+                        ready_time: duration_summary(worker.task_groups().iter().flat_map(TaskGroup::poll_delays).copied()),
                         window,
                     },
                 )
@@ -612,9 +612,9 @@ fn worker_row(worker_index: usize, worker: &Worker) -> WorkerRow {
         unparks: summary.unparks,
         median_poll: summary.poll_time.median.map(duration_nanos),
         maximum_poll: summary.poll_time.maximum.map(duration_nanos),
-        average_scheduling: summary.scheduling_time.mean.map(duration_nanos),
-        maximum_scheduling: summary.scheduling_time.maximum.map(duration_nanos),
-        scheduling_samples: summary.scheduling_time.samples,
+        average_poll_delay: summary.poll_delay.mean.map(duration_nanos),
+        maximum_poll_delay: summary.poll_delay.maximum.map(duration_nanos),
+        poll_delay_samples: summary.poll_delay.samples,
         runs: summary.executions,
         succeeded: outcomes.completed,
         canceled: outcomes.canceled,
@@ -693,8 +693,8 @@ fn compare_workers(left: &WorkerRow, right: &WorkerRow, sort: RuntimeWorkerSort,
         RuntimeWorkerSort::Unparks => left.unparks.cmp(&right.unparks),
         RuntimeWorkerSort::MedianPoll => optional(left.median_poll, right.median_poll),
         RuntimeWorkerSort::MaxPoll => optional(left.maximum_poll, right.maximum_poll),
-        RuntimeWorkerSort::AverageScheduling => optional(left.average_scheduling, right.average_scheduling),
-        RuntimeWorkerSort::MaximumScheduling => optional(left.maximum_scheduling, right.maximum_scheduling),
+        RuntimeWorkerSort::AveragePollDelay => optional(left.average_poll_delay, right.average_poll_delay),
+        RuntimeWorkerSort::MaximumPollDelay => optional(left.maximum_poll_delay, right.maximum_poll_delay),
         RuntimeWorkerSort::Runs => left.runs.cmp(&right.runs),
         RuntimeWorkerSort::Succeeded => left.succeeded.cmp(&right.succeeded),
         RuntimeWorkerSort::Canceled => left.canceled.cmp(&right.canceled),
@@ -762,7 +762,7 @@ fn group_row(group_index: usize, group: &TaskGroup) -> GroupRow {
     let (wait, duration) = if group.kind() == &TaskKind::Blocking {
         (&summary.queue_time, &summary.execution_time)
     } else {
-        (&summary.scheduling_time, &summary.poll_time)
+        (&summary.poll_delay, &summary.poll_time)
     };
     GroupRow {
         group_index,
@@ -786,7 +786,7 @@ fn group_row(group_index: usize, group: &TaskGroup) -> GroupRow {
 
 fn compare_groups(left: &GroupRow, right: &GroupRow, sort: RuntimeTaskTypeSort, descending: bool) -> Ordering {
     let ordering = match sort {
-        RuntimeTaskTypeSort::SpawnedAt => left.location.cmp(&right.location),
+        RuntimeTaskTypeSort::Location => left.location.cmp(&right.location),
         RuntimeTaskTypeSort::BodySize => optional(left.body_size, right.body_size),
         RuntimeTaskTypeSort::Total => left.tasks.cmp(&right.tasks),
         RuntimeTaskTypeSort::Live => left.active.cmp(&right.active),
@@ -860,7 +860,9 @@ fn task_row(snapshot: &CapturedSnapshot, task: &Task, worker: Option<ThreadId>) 
             .map_or(0, seismograph_model::task_history::TaskHistory::events),
         polls,
         maximum_poll: local_polls.iter().map(|poll| duration_nanos(poll.duration())).max(),
-        queue: execution.map(|execution| duration_nanos(execution.queue_delay())),
+        queue: execution
+            .and_then(seismograph_model::runtime::Execution::queue_time)
+            .map(duration_nanos),
         execution: execution.map(|execution| duration_nanos(execution.duration())),
     }
 }
@@ -890,8 +892,8 @@ fn worker_columns(focus: RuntimeWorkersFocus, wide: bool, width: u16) -> Vec<Col
             worker_column("Unparks", 9, RuntimeWorkerSort::Unparks, worker_unparks),
             worker_column("Median poll", 12, RuntimeWorkerSort::MedianPoll, worker_median_poll),
             worker_column("Max poll", 12, RuntimeWorkerSort::MaxPoll, worker_maximum_poll),
-            worker_column("Avg sched", 12, RuntimeWorkerSort::AverageScheduling, worker_average_scheduling),
-            worker_column("Max sched", 12, RuntimeWorkerSort::MaximumScheduling, worker_maximum_scheduling),
+            worker_column("Avg delay", 12, RuntimeWorkerSort::AveragePollDelay, worker_average_poll_delay),
+            worker_column("Max delay", 12, RuntimeWorkerSort::MaximumPollDelay, worker_maximum_poll_delay),
         ],
         (RuntimeWorkersFocus::Asynchronous, false, true) => vec![
             worker_column("Thread", 18, RuntimeWorkerSort::ThreadId, worker_display_name_row),
@@ -900,14 +902,14 @@ fn worker_columns(focus: RuntimeWorkersFocus, wide: bool, width: u16) -> Vec<Col
             worker_column("Tasks", 5, RuntimeWorkerSort::Tasks, worker_tasks),
             worker_column("Polls", 6, RuntimeWorkerSort::Polls, worker_polls),
             worker_column("Max poll", 10, RuntimeWorkerSort::MaxPoll, worker_maximum_poll),
-            worker_column("Avg sched", 10, RuntimeWorkerSort::AverageScheduling, worker_average_scheduling),
-            worker_column("Max sched", 10, RuntimeWorkerSort::MaximumScheduling, worker_maximum_scheduling),
+            worker_column("Avg delay", 10, RuntimeWorkerSort::AveragePollDelay, worker_average_poll_delay),
+            worker_column("Max delay", 10, RuntimeWorkerSort::MaximumPollDelay, worker_maximum_poll_delay),
         ],
         (RuntimeWorkersFocus::Asynchronous, false, false) => vec![
             worker_column("Thread", 18, RuntimeWorkerSort::ThreadId, worker_display_name_row),
             worker_column("Polls", 6, RuntimeWorkerSort::Polls, worker_polls),
-            worker_column("Avg sched", 10, RuntimeWorkerSort::AverageScheduling, worker_average_scheduling),
-            worker_column("Max sched", 10, RuntimeWorkerSort::MaximumScheduling, worker_maximum_scheduling),
+            worker_column("Avg delay", 10, RuntimeWorkerSort::AveragePollDelay, worker_average_poll_delay),
+            worker_column("Max delay", 10, RuntimeWorkerSort::MaximumPollDelay, worker_maximum_poll_delay),
         ],
         (RuntimeWorkersFocus::Blocking, true, _) => vec![
             worker_column("Thread", 18, RuntimeWorkerSort::ThreadId, worker_display_name_row),
@@ -958,7 +960,7 @@ fn worker_column(heading: &'static str, width: u16, sort: RuntimeWorkerSort, for
 
 fn group_columns(blocking: bool, wide: bool) -> Vec<Column<GroupRow>> {
     let mut columns = vec![
-        group_column("Spawned at", 42, RuntimeTaskTypeSort::SpawnedAt, group_location, Alignment::Left),
+        group_column("Location", 42, RuntimeTaskTypeSort::Location, group_location, Alignment::Left),
         group_column(
             if blocking { "Closure B" } else { "Future B" },
             10,
@@ -979,14 +981,14 @@ fn group_columns(blocking: bool, wide: bool) -> Vec<Column<GroupRow>> {
     if wide {
         columns.extend([
             group_column(
-                if blocking { "Avg queue" } else { "Avg sched" },
+                if blocking { "Avg queue" } else { "Avg delay" },
                 12,
                 RuntimeTaskTypeSort::AverageReadyOrQueue,
                 group_average_wait,
                 Alignment::Right,
             ),
             group_column(
-                if blocking { "Max queue" } else { "Max sched" },
+                if blocking { "Max queue" } else { "Max delay" },
                 12,
                 RuntimeTaskTypeSort::MaximumReadyOrQueue,
                 group_maximum_wait,
@@ -1227,10 +1229,10 @@ fn task_summary(snapshot: &CapturedSnapshot, task: &Task, worker: Option<ThreadI
         kind: task_kind(task.kind()),
         blocking: BlockingTaskSummary {
             started: execution.is_some(),
-            queue_duration_nanos: execution.map(|execution| duration_nanos(execution.queue_delay())),
-            execution_duration_nanos: execution.map(|execution| duration_nanos(execution.duration())),
+            queue_time: execution.and_then(seismograph_model::runtime::Execution::queue_time),
+            execution_duration: execution.map(seismograph_model::runtime::Execution::duration),
         },
-        spawned_at: task.location().map(location),
+        location: task.location().map(location),
         spawn_stack: if hierarchy {
             task.spawn_stack()
                 .map(|stack| format_stack(snapshot.model().capture(), &stack))
@@ -1270,27 +1272,27 @@ fn append_async_metrics(
             ready.push(Interval { start, end });
         }
     };
-    if let Some(wait) = task.initial_queue_wait().filter(|wait| Some(wait.worker) == worker) {
-        record_delay(wait.activated_at.ticks(), duration_nanos(wait.duration));
+    if let Some(queue_time) = task.queue_time().filter(|wait| Some(wait.worker) == worker) {
+        record_delay(queue_time.started_at.ticks(), duration_nanos(queue_time.duration));
     }
     for poll in task.polls().iter().filter(|poll| Some(poll.worker()) == worker) {
         let interval = Interval {
             start: poll.started_at().ticks(),
             end: poll.finished_at().ticks(),
         };
-        let scheduling = poll.scheduling_delay().map(duration_nanos);
+        let poll_delay = poll.poll_delay();
         metrics.polls.push(interval);
         metrics.poll_samples.push(duration_nanos(poll.duration()));
         metrics.poll_executions.push(PollExecution {
             interval,
-            scheduling_delay_nanos: scheduling,
+            poll_delay,
             identity: Some(PollIdentity {
                 thread_id: poll.id().thread_id().get(),
                 finish_sequence: poll.id().finish_sequence().get(),
             }),
         });
-        if let Some(delay) = scheduling {
-            record_delay(interval.start, delay);
+        if let Some(delay) = poll_delay {
+            record_delay(interval.start, duration_nanos(delay));
         }
     }
 }
@@ -1317,25 +1319,25 @@ fn group_detail(group: &TaskGroup) -> GroupDetail {
     if group.kind() == &TaskKind::Blocking {
         GroupDetail::Blocking(BlockingTaskGroupSummary {
             type_descriptor_id: group.type_descriptor().map(TypeDescriptorId::get),
-            spawned_at: group.location().map(location),
+            location: group.location().map(location),
             body_size_bytes: group.body_size(),
             outcomes,
             executions: summary.executions,
-            queue_time: duration_summary(group.queue_delays().iter().copied()),
+            queue_time: duration_summary(group.queue_times().iter().copied()),
             execution_time: duration_summary(group.execution_durations().iter().copied()),
-            queue_samples: group.queue_delays().iter().copied().map(duration_nanos).collect(),
+            queue_samples: group.queue_times().iter().copied().map(duration_nanos).collect(),
             execution_samples: group.execution_durations().iter().copied().map(duration_nanos).collect(),
         })
     } else {
         GroupDetail::Asynchronous(AsynchronousTaskGroupSummary {
             type_descriptor_id: group.type_descriptor().map(TypeDescriptorId::get),
-            spawned_at: group.location().map(location),
+            location: group.location().map(location),
             body_size_bytes: group.body_size(),
             outcomes,
             polls: summary.polls,
-            ready_time: duration_summary(group.scheduling_delays().iter().copied()),
+            ready_time: duration_summary(group.poll_delays().iter().copied()),
             poll_time: duration_summary(group.poll_durations().iter().copied()),
-            ready_samples: group.scheduling_delays().iter().copied().map(duration_nanos).collect(),
+            ready_samples: group.poll_delays().iter().copied().map(duration_nanos).collect(),
             poll_samples: group.poll_durations().iter().copied().map(duration_nanos).collect(),
         })
     }
@@ -1469,11 +1471,11 @@ fn worker_median_poll(row: &WorkerRow) -> String {
 fn worker_maximum_poll(row: &WorkerRow) -> String {
     optional_duration(row.maximum_poll)
 }
-fn worker_average_scheduling(row: &WorkerRow) -> String {
-    optional_duration(row.average_scheduling)
+fn worker_average_poll_delay(row: &WorkerRow) -> String {
+    optional_duration(row.average_poll_delay)
 }
-fn worker_maximum_scheduling(row: &WorkerRow) -> String {
-    optional_duration(row.maximum_scheduling)
+fn worker_maximum_poll_delay(row: &WorkerRow) -> String {
+    optional_duration(row.maximum_poll_delay)
 }
 fn worker_runs(row: &WorkerRow) -> String {
     number(row.runs)
@@ -1551,8 +1553,8 @@ fn worker_hotspot_columns(row: &WorkerRow, focus: RuntimeWorkersFocus, width: u1
         .maximum_poll
         .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.polls));
     let scheduling = row
-        .maximum_scheduling
-        .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.scheduling_samples));
+        .maximum_poll_delay
+        .is_some_and(|value| config.is_long_async_poll(signed_duration(value), row.poll_delay_samples));
     let blocking_queue = row
         .maximum_queue
         .is_some_and(|value| config.is_long_blocking_queue(signed_duration(value), row.runs));
@@ -1717,8 +1719,8 @@ fn worker_sort_index(sort: RuntimeWorkerSort) -> usize {
         RuntimeWorkerSort::Unparks => 6,
         RuntimeWorkerSort::MedianPoll => 7,
         RuntimeWorkerSort::MaxPoll => 8,
-        RuntimeWorkerSort::AverageScheduling => 9,
-        RuntimeWorkerSort::MaximumScheduling => 10,
+        RuntimeWorkerSort::AveragePollDelay => 9,
+        RuntimeWorkerSort::MaximumPollDelay => 10,
         RuntimeWorkerSort::Runs => 11,
         RuntimeWorkerSort::Succeeded => 12,
         RuntimeWorkerSort::Canceled => 13,
@@ -1732,7 +1734,7 @@ fn worker_sort_index(sort: RuntimeWorkerSort) -> usize {
 
 fn task_type_sort_index(sort: RuntimeTaskTypeSort) -> usize {
     match sort {
-        RuntimeTaskTypeSort::SpawnedAt => 0,
+        RuntimeTaskTypeSort::Location => 0,
         RuntimeTaskTypeSort::BodySize => 1,
         RuntimeTaskTypeSort::Total => 2,
         RuntimeTaskTypeSort::Live => 3,
@@ -1844,16 +1846,14 @@ mod tests {
         value_1: u64,
     ) -> Event {
         let type_id = match kind {
-            EventKind::TaskSpawned | EventKind::TaskEnqueued => TypeDescriptorId::from_raw(value_0),
-            EventKind::TaskMaterialized
-            | EventKind::TaskReady
+            EventKind::TaskSpawned => TypeDescriptorId::from_raw(value_0),
+            EventKind::TaskReady
             | EventKind::TaskPollStarted
             | EventKind::TaskPollFinished
             | EventKind::TaskCompleted
             | EventKind::TaskCanceled
             | EventKind::TaskPanicked
             | EventKind::BlockingTaskSpawned
-            | EventKind::BlockingTaskEnqueued
             | EventKind::BlockingTaskStarted
             | EventKind::BlockingTaskCompleted
             | EventKind::BlockingTaskCanceled
@@ -1862,8 +1862,7 @@ mod tests {
         };
         let (related_id, value_0, value_1) = match kind {
             EventKind::TaskSpawned | EventKind::BlockingTaskSpawned => (related, value_1.saturating_sub(1), 0),
-            EventKind::TaskEnqueued | EventKind::BlockingTaskEnqueued => (0, 0, 0),
-            EventKind::TaskMaterialized | EventKind::BlockingTaskStarted => (0, value_0, value_1.saturating_sub(1)),
+            EventKind::BlockingTaskStarted => (0, value_0, value_1.saturating_sub(1)),
             EventKind::TaskReady
             | EventKind::TaskPollStarted
             | EventKind::TaskPollFinished
@@ -1930,10 +1929,9 @@ mod tests {
     fn blocking_capture() -> Box<CapturedSnapshot> {
         prepare(vec![
             runtime_event(1, 1, EventKind::WorkerStarted, 3, Some(3), 0, 2, 0),
-            runtime_event(2, 2, EventKind::BlockingTaskSpawned, 8, None, 18, 0, 0),
-            runtime_event(3, 3, EventKind::BlockingTaskEnqueued, 8, None, 18, 0, 0),
-            runtime_event(4, 10, EventKind::BlockingTaskStarted, 8, Some(3), 18, 7, 65),
-            runtime_event(5, 20, EventKind::BlockingTaskCompleted, 8, Some(3), 18, 10, 0),
+            runtime_event(2, 3, EventKind::BlockingTaskSpawned, 8, None, 18, 0, 0),
+            runtime_event(3, 10, EventKind::BlockingTaskStarted, 8, Some(3), 18, 0, 65),
+            runtime_event(4, 20, EventKind::BlockingTaskCompleted, 8, Some(3), 18, 10, 0),
         ])
     }
 
@@ -1988,12 +1986,15 @@ mod tests {
     fn blocking_outcome_capture() -> Box<CapturedSnapshot> {
         prepare(vec![
             runtime_event(1, 1, EventKind::WorkerStarted, 3, Some(3), 0, 2, 0),
-            runtime_event(2, 50_000_010, EventKind::BlockingTaskStarted, 8, Some(3), 18, 50_000_000, 0),
-            runtime_event(3, 300_000_010, EventKind::BlockingTaskCompleted, 8, Some(3), 18, 250_000_000, 0),
-            runtime_event(4, 350_000_010, EventKind::BlockingTaskStarted, 9, Some(3), 18, 50_000_000, 0),
-            runtime_event(5, 600_000_010, EventKind::BlockingTaskCanceled, 9, Some(3), 18, 250_000_000, 0),
-            runtime_event(6, 650_000_010, EventKind::BlockingTaskStarted, 10, Some(3), 18, 50_000_000, 0),
-            runtime_event(7, 900_000_010, EventKind::BlockingTaskPanicked, 10, Some(3), 18, 250_000_000, 0),
+            runtime_event(2, 10, EventKind::BlockingTaskSpawned, 8, None, 18, 0, 0),
+            runtime_event(3, 50_000_010, EventKind::BlockingTaskStarted, 8, Some(3), 18, 0, 0),
+            runtime_event(4, 300_000_010, EventKind::BlockingTaskCompleted, 8, Some(3), 18, 250_000_000, 0),
+            runtime_event(5, 300_000_010, EventKind::BlockingTaskSpawned, 9, None, 18, 0, 0),
+            runtime_event(6, 350_000_010, EventKind::BlockingTaskStarted, 9, Some(3), 18, 0, 0),
+            runtime_event(7, 600_000_010, EventKind::BlockingTaskCanceled, 9, Some(3), 18, 250_000_000, 0),
+            runtime_event(8, 600_000_010, EventKind::BlockingTaskSpawned, 10, None, 18, 0, 0),
+            runtime_event(9, 650_000_010, EventKind::BlockingTaskStarted, 10, Some(3), 18, 0, 0),
+            runtime_event(10, 900_000_010, EventKind::BlockingTaskPanicked, 10, Some(3), 18, 250_000_000, 0),
         ])
     }
 
@@ -2267,7 +2268,7 @@ mod tests {
             groups_page.rows().iter().map(|row| row.descriptor).collect::<Vec<_>>(),
             [Some(19), Some(17)]
         );
-        view.task_type_sort = RuntimeTaskTypeSort::SpawnedAt;
+        view.task_type_sort = RuntimeTaskTypeSort::Location;
         let groups_page = load_groups(&mut groups_grid, first, worker_one, view);
         assert_eq!(
             groups_page.rows().iter().map(|row| row.descriptor).collect::<Vec<_>>(),
@@ -2436,8 +2437,8 @@ mod tests {
             RuntimeWorkerSort::Unparks,
             RuntimeWorkerSort::MedianPoll,
             RuntimeWorkerSort::MaxPoll,
-            RuntimeWorkerSort::AverageScheduling,
-            RuntimeWorkerSort::MaximumScheduling,
+            RuntimeWorkerSort::AveragePollDelay,
+            RuntimeWorkerSort::MaximumPollDelay,
             RuntimeWorkerSort::Runs,
             RuntimeWorkerSort::Succeeded,
             RuntimeWorkerSort::Canceled,
@@ -2448,7 +2449,7 @@ mod tests {
             RuntimeWorkerSort::MaximumExecution,
         ];
         let type_sorts = [
-            RuntimeTaskTypeSort::SpawnedAt,
+            RuntimeTaskTypeSort::Location,
             RuntimeTaskTypeSort::BodySize,
             RuntimeTaskTypeSort::Total,
             RuntimeTaskTypeSort::Live,
@@ -2610,9 +2611,9 @@ mod tests {
             unparks: 6,
             median_poll: Some(1_000_000),
             maximum_poll: Some(10_000_000),
-            average_scheduling: Some(2_000_000),
-            maximum_scheduling: Some(10_000_000),
-            scheduling_samples: 3,
+            average_poll_delay: Some(2_000_000),
+            maximum_poll_delay: Some(10_000_000),
+            poll_delay_samples: 3,
             runs: 8,
             succeeded: 9,
             canceled: 10,
@@ -2909,8 +2910,8 @@ mod tests {
         let task_summary = task_summary(&snapshot, task, worker.key().thread_id(), true, true);
         assert_eq!(task_summary.kind, RuntimeTaskKind::Blocking);
         assert!(task_summary.blocking.started);
-        assert_eq!(task_summary.blocking.queue_duration_nanos, Some(7));
-        assert_eq!(task_summary.blocking.execution_duration_nanos, Some(10));
+        assert_eq!(task_summary.blocking.queue_time, Some(Duration::from_nanos(7)));
+        assert_eq!(task_summary.blocking.execution_duration, Some(Duration::from_nanos(10)));
 
         let worker_index = runtime
             .workers()
@@ -3213,7 +3214,7 @@ mod tests {
         let view = find_task(&snapshot, RuntimeViewState::new(), 2).unwrap();
         let detail = detail_task_visible(&snapshot, view, false, true).unwrap();
         assert_eq!(detail.ancestors.len(), 1);
-        assert_eq!(detail.ancestors[0].spawned_at.as_deref(), Some("src/task.rs:4:5"));
+        assert_eq!(detail.ancestors[0].location.as_deref(), Some("src/task.rs:4:5"));
         assert!(detail.ancestors[0].spawn_stack.is_empty());
         assert_eq!(detail.ancestors[0].metrics, ExecutionMetrics::default());
 
@@ -3318,7 +3319,14 @@ mod tests {
         assert_eq!(group_summary.outcomes.active, 2);
         assert_eq!(group_summary.outcomes.workers, 1);
         assert_eq!(group_summary.polls, 2);
-        assert_eq!(group_summary.ready_time, DurationSummary::default());
+        assert_eq!(
+            group_summary.ready_time,
+            DurationSummary {
+                samples: 2,
+                total_nanos: 2,
+                max_nanos: Some(1),
+            }
+        );
         assert_eq!(
             group_summary.poll_time,
             DurationSummary {
@@ -3429,13 +3437,14 @@ mod tests {
                 value.recording = Policies::new().runtime_tasks(Policy::enabled());
                 value.events = vec![
                     timed(1, 0, EventKind::WorkerStarted, 1, Some(1), 1),
-                    timed(2, 20_000_000, EventKind::TaskMaterialized, 7, Some(1), 15_000_000),
-                    timed(3, 24_000_000, EventKind::TaskPollStarted, 7, Some(1), 0),
-                    timed(4, 25_000_000, EventKind::TaskPollFinished, 7, Some(1), 1_000_000),
+                    timed(2, 5_000_000, EventKind::TaskSpawned, 7, None, 17),
+                    timed(3, 20_000_000, EventKind::TaskPollStarted, 7, Some(1), 0),
+                    timed(4, 21_000_000, EventKind::TaskPollFinished, 7, Some(1), 1_000_000),
                     timed(5, 27_000_000, EventKind::TaskReady, 7, None, 0),
                     timed(6, 28_000_000, EventKind::TaskPollStarted, 7, Some(1), 0),
                     timed(7, 29_000_000, EventKind::TaskPollFinished, 7, Some(1), 1_000_000),
-                    timed(8, 30_000_000, EventKind::TaskMaterialized, 8, Some(1), 12_000_000),
+                    timed(8, 18_000_000, EventKind::TaskSpawned, 8, None, 17),
+                    timed(9, 30_000_000, EventKind::TaskPollStarted, 8, Some(1), 0),
                 ];
                 value
             };
@@ -3460,14 +3469,14 @@ mod tests {
                 }
             ]
         );
-        assert_eq!(metrics.poll_executions[0].scheduling_delay_nanos, None);
-        assert_eq!(metrics.poll_executions[1].scheduling_delay_nanos, Some(1_000_000));
+        assert_eq!(metrics.poll_executions[0].poll_delay, None);
+        assert_eq!(metrics.poll_executions[1].poll_delay, Some(Duration::from_millis(1)));
         assert_eq!(
             metrics.polls,
             [
                 Interval {
-                    start: 24_000_000,
-                    end: 25_000_000,
+                    start: 20_000_000,
+                    end: 21_000_000,
                 },
                 Interval {
                     start: 28_000_000,
@@ -3489,16 +3498,16 @@ mod tests {
             ]
         );
         let detail = worker_detail(&snapshot, runtime, 0);
-        assert_eq!(detail.scheduling_samples, [15_000_000, 1_000_000, 12_000_000]);
+        assert_eq!(detail.poll_delay_samples, [15_000_000, 1_000_000, 12_000_000]);
         assert_eq!(
-            detail.scheduling_time,
+            detail.poll_delay,
             DurationSummary {
                 samples: 3,
                 total_nanos: 28_000_000,
                 max_nanos: Some(15_000_000),
             }
         );
-        assert_eq!(detail.ready_time, detail.scheduling_time);
+        assert_eq!(detail.ready_time, detail.poll_delay);
         assert_eq!(detail.metrics.poll_count, 2);
         assert_eq!(detail.metrics.max_poll_nanos, Some(1_000_000));
         assert_eq!(detail.metrics.median_poll_nanos, Some(1_000_000));
@@ -3781,8 +3790,8 @@ mod tests {
     )]
     fn responsive_hotspot_styles_follow_the_visible_metrics() {
         let asynchronous = WorkerRow {
-            maximum_scheduling: Some(10_000_000),
-            scheduling_samples: 3,
+            maximum_poll_delay: Some(10_000_000),
+            poll_delay_samples: 3,
             ..WorkerRow::default()
         };
         let blocking = WorkerRow {
@@ -3801,8 +3810,7 @@ mod tests {
             let scheduling = asynchronous_columns
                 .iter()
                 .position(|column| {
-                    column.target
-                        == ListTarget::RuntimeWorkerHeader(RuntimeWorkersFocus::Asynchronous, RuntimeWorkerSort::MaximumScheduling)
+                    column.target == ListTarget::RuntimeWorkerHeader(RuntimeWorkersFocus::Asynchronous, RuntimeWorkerSort::MaximumPollDelay)
                 })
                 .unwrap();
             assert_eq!(
@@ -3889,8 +3897,7 @@ mod tests {
             let scheduling = columns
                 .iter()
                 .position(|column| {
-                    column.target
-                        == ListTarget::RuntimeWorkerHeader(RuntimeWorkersFocus::Asynchronous, RuntimeWorkerSort::MaximumScheduling)
+                    column.target == ListTarget::RuntimeWorkerHeader(RuntimeWorkersFocus::Asynchronous, RuntimeWorkerSort::MaximumPollDelay)
                 })
                 .unwrap();
             assert_eq!(
@@ -3903,8 +3910,8 @@ mod tests {
         let below_async = WorkerRow {
             maximum_poll: Some(9_999_999),
             polls: 3,
-            maximum_scheduling: Some(9_999_999),
-            scheduling_samples: 3,
+            maximum_poll_delay: Some(9_999_999),
+            poll_delay_samples: 3,
             ..WorkerRow::default()
         };
         assert_eq!(

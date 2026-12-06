@@ -206,7 +206,6 @@ fn explicitly_monitored_task_materializes_at_registration_and_records_each_poll_
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
     let mut monitoring = runtime.async_task(identity).unwrap();
     monitoring.spawned(|| seismograph_runtime::TaskProperties::new().body_size(17));
-    monitoring.enqueued(3);
     let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
     let first = Rc::new(Cell::new(true));
     let first_poll = Rc::clone(&first);
@@ -232,10 +231,7 @@ fn explicitly_monitored_task_materializes_at_registration_and_records_each_poll_
         .filter(|event| event.runtime().is_some_and(|payload| payload.subject_id == identity.id().get()))
         .map(|event| event.kind)
         .collect::<Vec<_>>();
-    assert_eq!(
-        before_poll,
-        [EventKind::TaskSpawned, EventKind::TaskEnqueued, EventKind::TaskMaterialized]
-    );
+    assert_eq!(before_poll, [EventKind::TaskSpawned]);
 
     let _ = executor.execute_cycle();
     let _ = executor.execute_cycle();
@@ -251,8 +247,6 @@ fn explicitly_monitored_task_materializes_at_registration_and_records_each_poll_
         kinds,
         [
             EventKind::TaskSpawned,
-            EventKind::TaskEnqueued,
-            EventKind::TaskMaterialized,
             EventKind::TaskPollStarted,
             EventKind::TaskPollFinished,
             EventKind::TaskReady,
@@ -389,7 +383,6 @@ fn monitored_task_emits_cancellation_after_recording_stops_and_resumes() {
     let identity = TaskIdentity::from_location(std::panic::Location::caller());
     let mut task = runtime.async_task(identity).unwrap();
     task.spawned(seismograph_runtime::TaskProperties::default);
-    task.enqueued(0);
     let mut executor = ExecutorBuilder::new().monitoring(runtime).build();
     executor
         .tasks()

@@ -110,14 +110,13 @@ fn task_events(events: &[Event]) -> BTreeMap<TaskId, Vec<&Event>> {
     for event in events {
         if !matches!(
             event.kind,
-            EventKind::TaskEnqueued
-                | EventKind::TaskMaterialized
+            EventKind::TaskSpawned
                 | EventKind::TaskPollStarted
                 | EventKind::TaskPollFinished
                 | EventKind::TaskCompleted
                 | EventKind::TaskCanceled
                 | EventKind::TaskPanicked
-                | EventKind::BlockingTaskEnqueued
+                | EventKind::BlockingTaskSpawned
                 | EventKind::BlockingTaskStarted
                 | EventKind::BlockingTaskCompleted
                 | EventKind::BlockingTaskCanceled
@@ -135,19 +134,21 @@ fn task_events(events: &[Event]) -> BTreeMap<TaskId, Vec<&Event>> {
 }
 
 fn assert_queue_and_execution_timing(events: &[&Event], blocking: bool) {
-    let (enqueued_kind, started_kind) = if blocking {
-        (EventKind::BlockingTaskEnqueued, EventKind::BlockingTaskStarted)
+    let (spawned_kind, started_kind) = if blocking {
+        (EventKind::BlockingTaskSpawned, EventKind::BlockingTaskStarted)
     } else {
-        (EventKind::TaskEnqueued, EventKind::TaskMaterialized)
+        (EventKind::TaskSpawned, EventKind::TaskPollStarted)
     };
-    let enqueued = events
+    let spawned = events
         .iter()
-        .find(|event| event.kind == enqueued_kind)
-        .expect("recorded tasks retain their queue event");
+        .find(|event| event.kind == spawned_kind)
+        .expect("recorded tasks retain their spawn event");
     let started = events.iter().find(|event| event.kind == started_kind);
     if let Some(started) = started {
-        let payload = started.runtime().unwrap();
-        assert_eq!(payload.value_0, started.timestamp.ticks() - enqueued.timestamp.ticks());
+        assert!(started.timestamp >= spawned.timestamp);
+        if blocking {
+            assert_eq!(started.runtime().unwrap().value_0, 0);
+        }
     }
 }
 
@@ -232,23 +233,16 @@ fn nested_relocating_tasks_record_body_size_origin_and_parent() {
     assert_eq!(spawned.len(), 1);
     let payload = spawned[0].runtime().unwrap();
     assert_ne!(payload.related_id, 0, "a nested task records its parent");
-    // The queue of the pool is not visible, so a placed task counts as queued from its submission.
-    let queue_depths = events
-        .iter()
-        .filter(|event| event.kind == EventKind::TaskEnqueued)
-        .map(|event| event.runtime().unwrap().value_0)
-        .collect::<Vec<_>>();
-    assert_eq!(queue_depths, [0, 0]);
 
     runtime.stop().unwrap();
 }
 
 #[test]
 #[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
-fn remote_task_records_enqueue_before_the_destination_consumes_its_submission() {
+fn remote_task_records_spawn_before_the_destination_consumes_its_submission() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
-    let name = "arty-remote-enqueue-monitoring";
+    let name = "arty-remote-spawn-monitoring";
     let runtime = Runtime::builder()
         .name(name)
         .thread_pool(ThreadPool::new().async_workers(1))
@@ -274,25 +268,16 @@ fn remote_task_records_enqueue_before_the_destination_consumes_its_submission() 
     let waiting = task_events(&capture.events)
         .values()
         .filter(|events| {
-            events.iter().any(|event| event.kind == EventKind::TaskEnqueued)
-                && events.iter().all(|event| event.kind != EventKind::TaskMaterialized)
+            events.iter().any(|event| event.kind == EventKind::TaskSpawned)
+                && events.iter().all(|event| event.kind != EventKind::TaskPollStarted)
         })
-        .map(|events| {
-            events
-                .iter()
-                .find(|event| event.kind == EventKind::TaskEnqueued)
-                .unwrap()
-                .runtime()
-                .unwrap()
-                .value_0
-        })
-        .collect::<Vec<_>>();
+        .count();
 
     release_tx.send(()).unwrap();
     blocker.join().unwrap();
     assert_eq!(queued.join().unwrap(), 42);
     assert_eq!(queued_after.join().unwrap(), 43);
-    assert_eq!(waiting, [0, 1]);
+    assert_eq!(waiting, 2);
     runtime.stop().unwrap();
 }
 
@@ -372,13 +357,11 @@ fn async_tasks_record_queue_poll_timing_and_terminal_outcomes() {
     let mut canceled_tasks = 0;
     for events in tasks.values() {
         assert_queue_and_execution_timing(events, false);
-        assert_eq!(events.iter().filter(|event| event.kind == EventKind::TaskEnqueued).count(), 1);
+        assert_eq!(events.iter().filter(|event| event.kind == EventKind::TaskSpawned).count(), 1);
         outcomes.extend(assert_poll_timing(events));
         if events.iter().any(|event| event.kind == EventKind::TaskCanceled) {
             canceled_tasks += 1;
         }
-        let queued = events.iter().find(|event| event.kind == EventKind::TaskEnqueued).unwrap();
-        assert_eq!(queued.runtime().unwrap().value_0, 0);
     }
     assert!(
         outcomes.contains(&EventKind::TaskCompleted),
@@ -417,7 +400,7 @@ fn async_tasks_record_queue_poll_timing_and_terminal_outcomes() {
 
 #[test]
 #[cfg_attr(miri, ignore = "native snapshot symbolization covers this safe integration scenario")]
-fn blocking_tasks_record_queue_execution_timing_depth_and_terminal_outcomes() {
+fn blocking_tasks_record_queue_execution_timing_and_terminal_outcomes() {
     let _recording = RECORDING.lock().unwrap();
     let _guard = RecordingGuard::start();
     let name = "arty-blocking-task-monitoring";
@@ -471,12 +454,6 @@ fn blocking_tasks_record_queue_execution_timing_depth_and_terminal_outcomes() {
         events: capture_events(registration.id),
     };
     let tasks = task_events(&capture.events);
-    let queue_depths = tasks
-        .values()
-        .filter_map(|events| events.iter().find(|event| event.kind == EventKind::BlockingTaskEnqueued))
-        .map(|event| event.runtime().unwrap().value_0)
-        .collect::<Vec<_>>();
-    assert_eq!(queue_depths, [0, 0, 1, 0, 0]);
 
     let mut completed_tasks = 0;
     let mut panicked_tasks = 0;
@@ -526,12 +503,6 @@ fn blocking_runs(capture: &RuntimeCapture) -> (HashSet<seismograph::recorder::th
     let (mut completed, mut panicked) = (0, 0);
     for events in task_events(&capture.events).values() {
         assert_queue_and_execution_timing(events, true);
-        let queued = events.iter().find(|event| event.kind == EventKind::BlockingTaskEnqueued).unwrap();
-        assert_eq!(
-            queued.runtime().unwrap().value_0,
-            0,
-            "the queue of an application pool is not visible"
-        );
         let started = events.iter().find(|event| event.kind == EventKind::BlockingTaskStarted).unwrap();
         workers.insert(started.thread_id);
         completed += events.iter().filter(|event| event.kind == EventKind::BlockingTaskCompleted).count();

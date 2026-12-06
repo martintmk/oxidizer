@@ -62,14 +62,13 @@ fn async_task_records_direct_lifecycle_methods_on_the_current_thread() {
     let mut task = runtime.async_task(identity).unwrap();
 
     task.spawned(|| TaskProperties::new().body_size(64).parent(parent.id()));
-    task.enqueued(3);
-    task.materialized();
     task.poll_started();
     task.poll_finished();
     task.ready(EventTimestamp::from_ticks(1));
     task.poll_started();
     task.poll_finished();
     task.complete(TaskOutcome::Completed);
+    drop(task);
 
     let events = runtime_events(runtime.id())
         .into_iter()
@@ -77,12 +76,11 @@ fn async_task_records_direct_lifecycle_methods_on_the_current_thread() {
             matches!(
                 event.kind,
                 EventKind::TaskSpawned
-                    | EventKind::TaskEnqueued
-                    | EventKind::TaskMaterialized
                     | EventKind::TaskPollStarted
                     | EventKind::TaskPollFinished
                     | EventKind::TaskReady
                     | EventKind::TaskCompleted
+                    | EventKind::TaskCanceled
             )
         })
         .collect::<Vec<_>>();
@@ -92,8 +90,6 @@ fn async_task_records_direct_lifecycle_methods_on_the_current_thread() {
         events.iter().map(|event| event.kind).collect::<Vec<_>>(),
         [
             EventKind::TaskSpawned,
-            EventKind::TaskEnqueued,
-            EventKind::TaskMaterialized,
             EventKind::TaskPollStarted,
             EventKind::TaskPollFinished,
             EventKind::TaskReady,
@@ -109,30 +105,22 @@ fn async_task_records_direct_lifecycle_methods_on_the_current_thread() {
             .is_some_and(|payload| payload.subject_id == identity.id().get() && payload.type_id == Some(identity.descriptor()))
     }));
     assert_task_event(&events[0], identity, parent.id().get(), 64, 0);
-    assert_task_event(&events[1], identity, 0, 3, 0);
-    assert_task_event(
-        &events[2],
-        identity,
-        0,
-        events[2].timestamp.ticks().saturating_sub(events[1].timestamp.ticks()),
-        64,
-    );
+    assert_task_event(&events[1], identity, 0, 0, 0);
+    assert_task_event(&events[2], identity, 0, 0, 0);
     assert_task_event(&events[3], identity, 0, 0, 0);
-    assert_task_event(&events[4], identity, 0, 0, 0);
-    assert_task_event(&events[5], identity, 0, 0, 0);
     assert_task_event(
-        &events[6],
+        &events[4],
         identity,
         0,
-        events[6]
+        events[4]
             .timestamp
             .ticks()
-            .saturating_sub(events[5].timestamp.max(events[4].timestamp).ticks()),
+            .saturating_sub(events[3].timestamp.max(events[2].timestamp).ticks()),
         0,
     );
-    assert_task_event(&events[7], identity, 0, 0, 0);
-    assert_task_event(&events[8], identity, 0, 0, 0);
-    assert_eq!(events[7].timestamp, events[8].timestamp);
+    assert_task_event(&events[5], identity, 0, 0, 0);
+    assert_task_event(&events[6], identity, 0, 0, 0);
+    assert_eq!(events[5].timestamp, events[6].timestamp);
 }
 
 #[test]
@@ -146,9 +134,9 @@ fn blocking_task_records_execution_and_terminal_outcome_on_the_current_thread() 
     assert_eq!(task.identity(), blocking_identity);
 
     task.spawned(|| TaskProperties::new().body_size(32).parent(parent.id()));
-    task.enqueued(5);
     task.started();
     task.complete(TaskOutcome::Panicked);
+    drop(task);
     let completed_identity = identity();
     let mut completed = runtime.blocking_task(completed_identity).unwrap();
     completed.started();
@@ -169,29 +157,21 @@ fn blocking_task_records_execution_and_terminal_outcome_on_the_current_thread() 
         events.iter().map(|event| event.kind).collect::<Vec<_>>(),
         [
             EventKind::BlockingTaskSpawned,
-            EventKind::BlockingTaskEnqueued,
             EventKind::BlockingTaskStarted,
             EventKind::BlockingTaskPanicked,
         ]
     );
     assert!(events.iter().all(|event| event.thread_id == events[0].thread_id));
     assert_task_event(events[0], blocking_identity, parent.id().get(), 32, 0);
-    assert_task_event(events[1], blocking_identity, 0, 5, 0);
+    assert_task_event(events[1], blocking_identity, 0, 0, 32);
     assert_task_event(
         events[2],
         blocking_identity,
         0,
         events[2].timestamp.ticks().saturating_sub(events[1].timestamp.ticks()),
-        32,
-    );
-    assert_task_event(
-        events[3],
-        blocking_identity,
-        0,
-        events[3].timestamp.ticks().saturating_sub(events[2].timestamp.ticks()),
         0,
     );
-    assert!(!events[3].call_stack.is_empty());
+    assert!(!events[2].call_stack.is_empty());
     assert!(!all_events.iter().any(|event| {
         event.kind == EventKind::BlockingTaskCanceled
             && event
@@ -230,7 +210,6 @@ fn recording_policy_changes_preserve_partial_blocking_lifecycles() {
     let queued_identity = identity();
     let mut queued = runtime.blocking_task(queued_identity).unwrap();
     queued.spawned(|| TaskProperties::new().body_size(1));
-    queued.enqueued(0);
     let queued_kinds = take_event_kinds(queued_identity);
     queued.started();
     queued.complete(TaskOutcome::Completed);
@@ -239,7 +218,6 @@ fn recording_policy_changes_preserve_partial_blocking_lifecycles() {
     let started_identity = identity();
     let mut started = runtime.blocking_task(started_identity).unwrap();
     started.spawned(|| TaskProperties::new().body_size(1));
-    started.enqueued(0);
     started.started();
     let started_kinds = take_event_kinds(started_identity);
     started.complete(TaskOutcome::Completed);
@@ -248,7 +226,6 @@ fn recording_policy_changes_preserve_partial_blocking_lifecycles() {
     let canceled_identity = identity();
     let mut canceled = runtime.blocking_task(canceled_identity).unwrap();
     canceled.spawned(|| TaskProperties::new().body_size(1));
-    canceled.enqueued(0);
     canceled.started();
     drop(canceled);
     let canceled_kinds = take_event_kinds(canceled_identity);
@@ -257,26 +234,17 @@ fn recording_policy_changes_preserve_partial_blocking_lifecycles() {
     let completed_identity = identity();
     let mut completed = runtime.blocking_task(completed_identity).unwrap();
     completed.spawned(|| TaskProperties::new().body_size(1));
-    completed.enqueued(0);
     completed.started();
     completed.complete(TaskOutcome::Completed);
     let completed_kinds = take_event_kinds(completed_identity);
 
     assert!(runtime.blocking_task(identity()).is_none());
-    assert_eq!(queued_kinds, [EventKind::BlockingTaskSpawned, EventKind::BlockingTaskEnqueued]);
-    assert_eq!(
-        started_kinds,
-        [
-            EventKind::BlockingTaskSpawned,
-            EventKind::BlockingTaskEnqueued,
-            EventKind::BlockingTaskStarted,
-        ]
-    );
+    assert_eq!(queued_kinds, [EventKind::BlockingTaskSpawned]);
+    assert_eq!(started_kinds, [EventKind::BlockingTaskSpawned, EventKind::BlockingTaskStarted]);
     assert_eq!(
         canceled_kinds,
         [
             EventKind::BlockingTaskSpawned,
-            EventKind::BlockingTaskEnqueued,
             EventKind::BlockingTaskStarted,
             EventKind::BlockingTaskCanceled,
         ]
@@ -285,7 +253,6 @@ fn recording_policy_changes_preserve_partial_blocking_lifecycles() {
         completed_kinds,
         [
             EventKind::BlockingTaskSpawned,
-            EventKind::BlockingTaskEnqueued,
             EventKind::BlockingTaskStarted,
             EventKind::BlockingTaskCompleted,
         ]
@@ -304,7 +271,6 @@ fn dropping_an_unfinished_spawned_task_records_one_cancellation() {
     let blocking_identity = identity();
     let mut task = runtime.blocking_task(blocking_identity).unwrap();
     task.spawned(|| TaskProperties::new().body_size(7));
-    task.enqueued(11);
     drop(task);
 
     let events = runtime_events(runtime.id());
@@ -327,14 +293,9 @@ fn dropping_an_unfinished_spawned_task_records_one_cancellation() {
         .collect::<Vec<_>>();
     assert_eq!(
         blocking.iter().map(|event| event.kind).collect::<Vec<_>>(),
-        [
-            EventKind::BlockingTaskSpawned,
-            EventKind::BlockingTaskEnqueued,
-            EventKind::BlockingTaskCanceled,
-        ]
+        [EventKind::BlockingTaskSpawned, EventKind::BlockingTaskCanceled]
     );
     assert_task_event(blocking[0], blocking_identity, 0, 7, 0);
-    assert_task_event(blocking[1], blocking_identity, 0, 11, 0);
 }
 
 #[test]
@@ -498,7 +459,6 @@ fn default_queue_and_ready_boundaries_preserve_zero_measurements() {
     let async_identity = identity();
     let mut task = runtime.async_task(async_identity).unwrap();
     task.spawned(TaskProperties::default);
-    task.materialized();
     task.ready(EventTimestamp::from_ticks(u64::MAX));
     task.poll_finished();
     task.poll_started();
@@ -508,15 +468,6 @@ fn default_queue_and_ready_boundaries_preserve_zero_measurements() {
     let mut task = runtime.blocking_task(blocking_identity).unwrap();
     task.started();
     task.complete(TaskOutcome::Completed);
-
-    let enqueued_async = identity();
-    let mut task = runtime.async_task(enqueued_async).unwrap();
-    task.enqueued(4);
-    drop(task);
-    let enqueued_blocking = identity();
-    let mut task = runtime.blocking_task(enqueued_blocking).unwrap();
-    task.enqueued(5);
-    drop(task);
 
     let events = runtime_events(runtime.id());
     seismograph::recorder(Configuration::default());
@@ -531,7 +482,6 @@ fn default_queue_and_ready_boundaries_preserve_zero_measurements() {
         async_events.iter().map(|event| event.kind).collect::<Vec<_>>(),
         [
             EventKind::TaskSpawned,
-            EventKind::TaskMaterialized,
             EventKind::TaskReady,
             EventKind::TaskPollFinished,
             EventKind::TaskPollStarted,
@@ -539,8 +489,7 @@ fn default_queue_and_ready_boundaries_preserve_zero_measurements() {
         ]
     );
     assert_task_event(async_events[0], async_identity, 0, 0, 0);
-    assert_task_event(async_events[1], async_identity, 0, 0, 0);
-    assert_task_event(async_events[4], async_identity, 0, 0, 0);
+    assert_task_event(async_events[3], async_identity, 0, 0, 0);
 
     let blocking_events = for_task(blocking_identity);
     assert_task_event(blocking_events[0], blocking_identity, 0, 0, 0);
@@ -553,14 +502,6 @@ fn default_queue_and_ready_boundaries_preserve_zero_measurements() {
             .ticks()
             .saturating_sub(blocking_events[0].timestamp.ticks()),
         0,
-    );
-    assert_eq!(
-        for_task(enqueued_async).iter().map(|event| event.kind).collect::<Vec<_>>(),
-        [EventKind::TaskEnqueued, EventKind::TaskCanceled]
-    );
-    assert_eq!(
-        for_task(enqueued_blocking).iter().map(|event| event.kind).collect::<Vec<_>>(),
-        [EventKind::BlockingTaskEnqueued, EventKind::BlockingTaskCanceled]
     );
 }
 
@@ -692,13 +633,10 @@ fn task_handles_skip_events_after_recording_turns_off() {
     seismograph::recorder(Configuration::default());
     seismograph::recorder::clear_buffers().unwrap();
 
-    async_task.enqueued(0);
-    async_task.materialized();
     async_task.poll_started();
     async_task.poll_finished();
     async_task.complete(TaskOutcome::Completed);
 
-    blocking_task.enqueued(0);
     blocking_task.started();
     blocking_task.complete(TaskOutcome::Completed);
 

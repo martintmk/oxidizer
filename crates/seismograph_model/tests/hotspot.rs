@@ -1210,6 +1210,11 @@ fn submicrosecond_runtime_samples_and_short_blocking_work_use_precise_advice() {
         timestamp += 1;
     }
     for task in 10..13 {
+        let mut spawned = runtime_event(sequence, timestamp, EventKind::BlockingTaskSpawned, Some(1), task, 2, [0, 0]);
+        spawned.call_stack.clear();
+        events.push(spawned);
+        sequence += 1;
+        timestamp += 60_000_000;
         events.push(runtime_event(
             sequence,
             timestamp,
@@ -1217,7 +1222,7 @@ fn submicrosecond_runtime_samples_and_short_blocking_work_use_precise_advice() {
             Some(1),
             task,
             2,
-            [60_000_000, 0],
+            [0, 0],
         ));
         sequence += 1;
         timestamp += 10_000_000;
@@ -1261,7 +1266,7 @@ fn submicrosecond_runtime_samples_and_short_blocking_work_use_precise_advice() {
     let scheduling = report
         .findings
         .iter()
-        .find(|finding| finding.kind == FindingKind::LongSchedulingDelay)
+        .find(|finding| finding.kind == FindingKind::LongPollDelay)
         .unwrap_or_else(|| panic!("missing scheduling finding: {:#?}", report.findings));
     assert!(scheduling.evidence.contains("5µs"));
     let blocking = report
@@ -1408,7 +1413,7 @@ fn async_runtime_events() -> (Vec<Event>, u64, u64) {
     )];
     let mut sequence = 2_u64;
     let mut timestamp = 1_u64;
-    events.push(runtime_event(sequence, timestamp, EventKind::TaskEnqueued, None, 10, 0, [1, 0]));
+    events.push(runtime_event(sequence, timestamp, EventKind::TaskSpawned, None, 10, 1, [0, 0]));
     sequence += 1;
     for duration in [10_000_000, 20_000_000, 30_000_000] {
         events.push(runtime_event(sequence, timestamp, EventKind::TaskReady, None, 10, 1, [0, 0]));
@@ -1482,14 +1487,14 @@ fn runtime_hotspot_model() -> Model {
         events.push(runtime_event(
             sequence,
             timestamp,
-            EventKind::BlockingTaskEnqueued,
+            EventKind::BlockingTaskSpawned,
             Some(2),
             task,
-            0,
-            [2, 2],
+            2,
+            [0, 0],
         ));
         sequence += 1;
-        timestamp += 1;
+        timestamp += 90_000_000;
         events.push(runtime_event(
             sequence,
             timestamp,
@@ -1497,7 +1502,7 @@ fn runtime_hotspot_model() -> Model {
             Some(2),
             task,
             2,
-            [90_000_000, 0],
+            [0, 0],
         ));
         sequence += 1;
         timestamp += 1_200_000_000;
@@ -1542,7 +1547,7 @@ fn runtime_samples_fill_missing_stack_attribution_but_keep_the_first_equal_stack
     let mut sequence = 2;
     let mut timestamp = 1;
     for task in 1..=3 {
-        let mut enqueued = runtime_event(sequence, timestamp, EventKind::TaskEnqueued, None, task, 1, [1, 0]);
+        let mut spawned = runtime_event(sequence, timestamp, EventKind::TaskSpawned, None, task, 1, [0, 0]);
         sequence += 1;
         timestamp += 1;
         let mut start = runtime_event(sequence, timestamp, EventKind::TaskPollStarted, Some(1), task, 1, [0, 0]);
@@ -1552,15 +1557,15 @@ fn runtime_samples_fill_missing_stack_attribution_but_keep_the_first_equal_stack
         sequence += 1;
         timestamp += 1;
         if task == 1 {
-            enqueued.call_stack.clear();
+            spawned.call_stack.clear();
             start.call_stack.clear();
             finish.call_stack.clear();
         } else if task == 3 {
-            enqueued.call_stack = vec![Address::new(101)];
+            spawned.call_stack = vec![Address::new(101)];
             start.call_stack = vec![Address::new(101)];
             finish.call_stack = vec![Address::new(101)];
         }
-        events.extend([enqueued, start, finish]);
+        events.extend([spawned, start, finish]);
     }
     let model = Model::from_snapshot({
         let mut value = DecodedSnapshot::new();
@@ -1709,10 +1714,11 @@ fn slow_poll_severity_requires_both_half_the_polls_and_a_long_duration() {
 fn initial_only_tasks_do_not_inflate_slow_poll_task_counts() {
     let mut events = vec![
         runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0]),
-        runtime_event(2, 1, EventKind::TaskEnqueued, None, 7, 1, [1, 0]),
-        runtime_event(3, 60_000_000, EventKind::TaskMaterialized, Some(1), 7, 1, [60_000_000, 0]),
+        runtime_event(1, 0, EventKind::WorkerStarted, Some(2), 2, 0, [1, 0]),
+        runtime_event(2, 1, EventKind::TaskSpawned, Some(2), 7, 1, [0, 0]),
+        runtime_event(3, 60_000_001, EventKind::TaskPollStarted, Some(2), 7, 1, [0, 0]),
     ];
-    let mut sequence = 4;
+    let mut sequence = 2;
     let mut timestamp = 60_000_001;
     for _ in 0..3 {
         events.push(runtime_event(
@@ -1760,7 +1766,7 @@ fn initial_only_tasks_do_not_inflate_slow_poll_task_counts() {
 }
 
 #[test]
-fn initial_queue_waits_are_reported_without_completed_polls() {
+fn queue_times_are_reported_without_completed_polls() {
     let model = Model::from_snapshot({
         let mut value = DecodedSnapshot::new();
         value.events = {
@@ -1768,8 +1774,8 @@ fn initial_queue_waits_are_reported_without_completed_polls() {
             value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
             value.events = vec![
                 runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0]),
-                runtime_event(2, 1, EventKind::TaskEnqueued, None, 7, 1, [1, 0]),
-                runtime_event(3, 60_000_000, EventKind::TaskMaterialized, Some(1), 7, 1, [60_000_000, 0]),
+                runtime_event(2, 1, EventKind::TaskSpawned, None, 7, 1, [0, 0]),
+                runtime_event(3, 60_000_001, EventKind::TaskPollStarted, Some(1), 7, 1, [0, 0]),
             ];
             value
         };
@@ -1781,9 +1787,9 @@ fn initial_queue_waits_are_reported_without_completed_polls() {
     let finding = report
         .findings
         .iter()
-        .find(|finding| finding.kind == FindingKind::LongSchedulingDelay)
+        .find(|finding| finding.kind == FindingKind::LongPollDelay)
         .unwrap();
-    assert_eq!(finding.evidence, "Recorded initial queue waits: 1; mean 60ms; longest 60ms.");
+    assert_eq!(finding.evidence, "Recorded queue times: 1; mean 60ms; longest 60ms.");
     assert!(matches!(finding.source, Some(FindingSource::Stack(_))));
 
     let permissive = Analyzer::new(Config {
@@ -1796,15 +1802,15 @@ fn initial_queue_waits_are_reported_without_completed_polls() {
 }
 
 fn equal_delay_model(ready_stack: Option<u64>) -> Model {
-    let mut enqueued_initial = runtime_event(2, 1, EventKind::TaskEnqueued, None, 7, 1, [1, 0]);
-    enqueued_initial.call_stack = vec![Address::new(100)];
-    let mut materialized = runtime_event(3, 60_000_001, EventKind::TaskMaterialized, Some(1), 7, 1, [60_000_000, 0]);
-    materialized.call_stack = vec![Address::new(100)];
-    let mut enqueued_ready = runtime_event(4, 60_000_002, EventKind::TaskEnqueued, None, 8, 1, [1, 0]);
-    let mut ready = runtime_event(5, 60_000_100, EventKind::TaskReady, None, 8, 1, [0, 0]);
-    let mut poll_started = runtime_event(6, 120_000_100, EventKind::TaskPollStarted, Some(1), 8, 1, [60_000_000, 0]);
-    let mut poll_finished = runtime_event(7, 120_001_100, EventKind::TaskPollFinished, Some(1), 8, 1, [1_000, 0]);
-    for event in [&mut enqueued_ready, &mut ready, &mut poll_started, &mut poll_finished] {
+    let mut spawned_initial = runtime_event(2, 1, EventKind::TaskSpawned, Some(2), 7, 1, [0, 0]);
+    spawned_initial.call_stack = vec![Address::new(100)];
+    let mut first_poll = runtime_event(3, 60_000_001, EventKind::TaskPollStarted, Some(2), 7, 1, [0, 0]);
+    first_poll.call_stack = vec![Address::new(100)];
+    let mut spawned_ready = runtime_event(2, 60_000_002, EventKind::TaskSpawned, Some(1), 8, 1, [0, 0]);
+    let mut ready = runtime_event(3, 60_000_100, EventKind::TaskReady, Some(1), 8, 1, [0, 0]);
+    let mut poll_started = runtime_event(4, 120_000_100, EventKind::TaskPollStarted, Some(1), 8, 1, [60_000_000, 0]);
+    let mut poll_finished = runtime_event(5, 120_001_100, EventKind::TaskPollFinished, Some(1), 8, 1, [1_000, 0]);
+    for event in [&mut spawned_ready, &mut ready, &mut poll_started, &mut poll_finished] {
         event.call_stack = ready_stack.map_or_else(Vec::new, |address| vec![Address::new(address)]);
     }
     Model::from_snapshot({
@@ -1814,9 +1820,10 @@ fn equal_delay_model(ready_stack: Option<u64>) -> Model {
             value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
             value.events = vec![
                 runtime_event(1, 0, EventKind::WorkerStarted, Some(1), 1, 0, [1, 0]),
-                enqueued_initial,
-                materialized,
-                enqueued_ready,
+                runtime_event(1, 0, EventKind::WorkerStarted, Some(2), 2, 0, [1, 0]),
+                spawned_initial,
+                first_poll,
+                spawned_ready,
                 ready,
                 poll_started,
                 poll_finished,
@@ -1834,9 +1841,9 @@ fn scheduling_source_stack(model: &Model) -> Option<&[Address]> {
     let finding = report
         .findings
         .iter()
-        .find(|finding| finding.kind == FindingKind::LongSchedulingDelay)
+        .find(|finding| finding.kind == FindingKind::LongPollDelay)
         .unwrap();
-    assert!(finding.evidence.contains("initial queue waits"));
+    assert!(finding.evidence.contains("queue times"));
     assert!(finding.evidence.contains("ready-to-poll delays"));
     let Some(FindingSource::Stack(stack)) = &finding.source else {
         return None;
@@ -1866,11 +1873,22 @@ fn blocking_severity_uses_exact_queue_and_execution_boundaries() {
             events.push(runtime_event(
                 sequence,
                 timestamp,
+                EventKind::BlockingTaskSpawned,
+                Some(1),
+                task,
+                2,
+                [0, 0],
+            ));
+            sequence += 1;
+            timestamp += queue;
+            events.push(runtime_event(
+                sequence,
+                timestamp,
                 EventKind::BlockingTaskStarted,
                 Some(1),
                 task,
                 2,
-                [queue, 0],
+                [0, 0],
             ));
             sequence += 1;
             timestamp += execution;
@@ -1919,7 +1937,7 @@ fn runtime_analysis_ignores_tasks_without_analyzable_samples() {
             value.recording = Policies::new().runtime_tasks(seismograph::recorder::Policy::enabled());
             value.events = vec![
                 runtime_event(1, 1, EventKind::InstanceRelocated, None, 1, 0, [0, 0]),
-                runtime_event(2, 2, EventKind::BlockingTaskEnqueued, None, 2, 0, [0, 0]),
+                runtime_event(2, 2, EventKind::BlockingTaskSpawned, None, 2, 0, [0, 0]),
             ];
             value
         };
@@ -1932,7 +1950,7 @@ fn runtime_analysis_ignores_tasks_without_analyzable_samples() {
     assert!(report.findings.iter().all(|finding| {
         !matches!(
             finding.kind,
-            FindingKind::SlowTaskPoll | FindingKind::LongAsyncPoll | FindingKind::LongSchedulingDelay | FindingKind::BlockingQueue
+            FindingKind::SlowTaskPoll | FindingKind::LongAsyncPoll | FindingKind::LongPollDelay | FindingKind::BlockingQueue
         )
     }));
 }
@@ -1945,13 +1963,13 @@ fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
     for kind in [
         FindingKind::SlowTaskPoll,
         FindingKind::LongAsyncPoll,
-        FindingKind::LongSchedulingDelay,
+        FindingKind::LongPollDelay,
         FindingKind::BlockingQueue,
     ] {
         assert!(report.findings.iter().any(|finding| finding.kind == kind), "{kind:?}");
     }
     let advice = |kind| &report.findings.iter().find(|finding| finding.kind == kind).unwrap().next_step;
-    assert!(advice(FindingKind::LongSchedulingDelay).contains("more async workers"));
+    assert!(advice(FindingKind::LongPollDelay).contains("more async workers"));
     assert!(advice(FindingKind::BlockingQueue).contains("more blocking workers"));
     assert!(
         report
@@ -1960,7 +1978,7 @@ fn standard_analyzer_includes_async_and_blocking_runtime_categories() {
             .filter(|finding| {
                 matches!(
                     finding.kind,
-                    FindingKind::SlowTaskPoll | FindingKind::LongAsyncPoll | FindingKind::LongSchedulingDelay | FindingKind::BlockingQueue
+                    FindingKind::SlowTaskPoll | FindingKind::LongAsyncPoll | FindingKind::LongPollDelay | FindingKind::BlockingQueue
                 )
             })
             .all(|finding| finding.location.starts_with("src/task"))

@@ -1565,32 +1565,32 @@ mod tests {
             runtime_event(
                 1,
                 11,
-                EventKind::TaskEnqueued,
+                EventKind::BlockingTaskSpawned,
                 EventPayload::Runtime(
                     RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
                         .subject_id(20)
                         .related_id(10)
-                        .value_0(12),
+                        .value_0(16),
                 ),
                 &[0x1000],
             ),
             runtime_event(
                 3,
                 12,
-                EventKind::TaskMaterialized,
+                EventKind::BlockingTaskStarted,
                 EventPayload::Runtime(
                     RuntimeEvent::new(RuntimeId::from_raw(1).unwrap())
                         .subject_id(20)
-                        .value_0(50)
-                        .value_1(17),
+                        .value_0(0)
+                        .value_1(16),
                 ),
                 &[],
             ),
             runtime_event(
                 3,
                 13,
-                EventKind::TaskCompleted,
-                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(20).value_0(300)),
+                EventKind::BlockingTaskCompleted,
+                EventPayload::Runtime(RuntimeEvent::new(RuntimeId::from_raw(1).unwrap()).subject_id(20).value_0(1)),
                 &[],
             ),
         ]

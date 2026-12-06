@@ -14,7 +14,6 @@ pub struct Task {
     identity: TaskIdentity,
     runtime: RuntimeId,
     body_size: u64,
-    enqueued_at: Option<EventTimestamp>,
     started_at: Option<EventTimestamp>,
     cancel_on_drop: bool,
 }
@@ -30,7 +29,6 @@ impl Task {
             identity,
             runtime,
             body_size: 0,
-            enqueued_at: None,
             started_at: None,
             cancel_on_drop: false,
         }
@@ -64,19 +62,6 @@ impl Task {
         self.identity
     }
 
-    /// Records the task entering a queue.
-    #[inline]
-    pub fn enqueued(&mut self, queue_len: u64) {
-        self.cancel_on_drop = true;
-        // #[gamma::skip(cond.always_false, tag = "equivalent", reason = "record_observation independently skips recording when RuntimeTask is disabled, so this guard only avoids reading EventTimestamp::now().")]
-        if !is_enabled(EventClass::RuntimeTask) {
-            return;
-        }
-        let at = EventTimestamp::now();
-        self.enqueued_at = Some(at);
-        self.record_observation(at, EventKind::BlockingTaskEnqueued, 0, queue_len, 0, BacktraceCapture::Configured);
-    }
-
     /// Records the start of blocking execution on the current thread.
     #[inline]
     pub fn started(&mut self) {
@@ -85,15 +70,12 @@ impl Task {
             return;
         }
         let started_at = EventTimestamp::now();
-        let queue_duration = self
-            .enqueued_at
-            .map_or(0, |enqueued_at| crate::runtime::duration_nanos(started_at, enqueued_at));
         self.started_at = Some(started_at);
         self.record_observation(
             started_at,
             EventKind::BlockingTaskStarted,
             0,
-            queue_duration,
+            0,
             self.body_size,
             BacktraceCapture::Never,
         );
@@ -101,7 +83,7 @@ impl Task {
 
     /// Records the terminal task outcome.
     #[inline]
-    pub fn complete(mut self, outcome: TaskOutcome) {
+    pub fn complete(&mut self, outcome: TaskOutcome) {
         self.record_terminal(outcome);
         self.cancel_on_drop = false;
     }

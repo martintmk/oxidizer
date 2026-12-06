@@ -244,9 +244,9 @@ pub struct WorkerSummary {
     pub unparks: u64,
     /// Poll durations local to this worker.
     pub poll_time: DurationSummary,
-    /// Initial queue waits and later scheduling delays on this worker.
-    pub scheduling_time: DurationSummary,
-    /// Blocking queue delays local to this worker.
+    /// Queue times and later poll delays on this worker.
+    pub poll_delay: DurationSummary,
+    /// Blocking queue times local to this worker.
     pub queue_time: DurationSummary,
     /// Blocking execution durations local to this worker.
     pub execution_time: DurationSummary,
@@ -265,9 +265,9 @@ pub struct TaskGroupSummary {
     pub outcomes: TaskOutcomeSummary,
     /// Poll durations local to this worker group.
     pub poll_time: DurationSummary,
-    /// Initial queue waits and later scheduling delays in this worker group.
-    pub scheduling_time: DurationSummary,
-    /// Blocking queue delays local to this worker group.
+    /// Queue times and later poll delays in this worker group.
+    pub poll_delay: DurationSummary,
+    /// Blocking queue times local to this worker group.
     pub queue_time: DurationSummary,
     /// Blocking execution durations local to this worker group.
     pub execution_time: DurationSummary,
@@ -297,21 +297,21 @@ pub struct TaskSummary {
     pub execution: bool,
     /// Poll durations across all workers.
     pub poll_time: DurationSummary,
-    /// Initial queue waits and later scheduling delays across all workers.
-    pub scheduling_time: DurationSummary,
+    /// Queue times and later poll delays across all workers.
+    pub poll_delay: DurationSummary,
     /// Legacy wake-latency samples that are not pure queue intervals.
     pub wake_time: DurationSummary,
 }
 
-/// Time an asynchronous task spent in the queue before its first activation.
+/// Time an asynchronous task spent in the queue before its first poll.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
-pub struct InitialQueueWait {
-    /// Worker thread that activated the task.
+pub struct QueueTime {
+    /// Worker thread that started the first poll.
     pub worker: ThreadId,
-    /// Time when the worker activated the task.
-    pub activated_at: EventTimestamp,
-    /// Time from enqueue to activation.
+    /// Time when the worker started the first poll.
+    pub started_at: EventTimestamp,
+    /// Time from spawn to first poll.
     pub duration: Duration,
 }
 
@@ -337,9 +337,9 @@ pub enum DiagnosticKind {
     RuntimeEventsSampled,
     /// The same task has overlapping polls on different recorder threads.
     ConcurrentPoll,
-    /// A blocking finish has no retained materialization boundary.
+    /// A blocking finish has no retained start boundary.
     MissingExecutionStart,
-    /// A blocking materialization boundary has no retained finish.
+    /// A blocking start boundary has no retained finish.
     MissingExecutionFinish,
     /// Blocking execution boundaries conflict.
     ConflictingExecution,
@@ -459,8 +459,8 @@ pub struct TaskGroup {
     body_size: Option<u64>,
     tasks: Box<[Arc<Task>]>,
     poll_durations: Box<[Duration]>,
-    scheduling_delays: Box<[Duration]>,
-    queue_delays: Box<[Duration]>,
+    poll_delays: Box<[Duration]>,
+    queue_times: Box<[Duration]>,
     execution_durations: Box<[Duration]>,
 }
 
@@ -477,7 +477,7 @@ pub struct Task {
     spawn_event: Option<EventId>,
     spawn_stack: Option<StackId>,
     summary: TaskSummary,
-    initial_queue_wait: Option<InitialQueueWait>,
+    queue_time: Option<QueueTime>,
     polls: Box<[Poll]>,
     execution: Option<Execution>,
     events: EventCollection,
@@ -520,7 +520,7 @@ pub struct Poll {
     finished_at: EventTimestamp,
     outcome: Option<TaskOutcome>,
     duration: Duration,
-    scheduling_delay: Option<Duration>,
+    poll_delay: Option<Duration>,
     events: EventCollection,
 }
 
@@ -531,7 +531,7 @@ pub struct Execution {
     finished_at: EventTimestamp,
     outcome: TaskOutcome,
     duration: Duration,
-    queue_delay: Duration,
+    queue_time: Option<Duration>,
     events: EventCollection,
 }
 
@@ -804,16 +804,16 @@ impl TaskGroup {
         &self.poll_durations
     }
 
-    /// Returns initial queue waits and later scheduling delays on this worker.
+    /// Returns queue times and later poll delays on this worker.
     #[must_use]
-    pub fn scheduling_delays(&self) -> &[Duration] {
-        &self.scheduling_delays
+    pub fn poll_delays(&self) -> &[Duration] {
+        &self.poll_delays
     }
 
-    /// Returns complete local blocking queue-delay samples.
+    /// Returns complete local blocking queue-time samples.
     #[must_use]
-    pub fn queue_delays(&self) -> &[Duration] {
-        &self.queue_delays
+    pub fn queue_times(&self) -> &[Duration] {
+        &self.queue_times
     }
 
     /// Returns complete local blocking execution-duration samples.
@@ -842,7 +842,7 @@ impl Task {
         self.type_descriptor
     }
 
-    /// Returns the registered spawn location, when retained.
+    /// Returns the registered source location, when retained.
     #[must_use]
     pub fn location(&self) -> Option<&TaskLocation> {
         self.location.as_ref()
@@ -872,7 +872,7 @@ impl Task {
         &self.kind
     }
 
-    /// Returns the first retained spawn or enqueue event.
+    /// Returns the first retained spawn event.
     #[must_use]
     pub fn spawn_event(&self) -> Option<EventId> {
         self.spawn_event.clone()
@@ -890,12 +890,12 @@ impl Task {
         &self.summary
     }
 
-    /// Returns the initial queue wait if the capture contains the task's activation.
+    /// Returns the queue time when the capture retains both spawn and first poll start.
     ///
     /// This sample contributes to the task's scheduling time, but not to a poll's delay.
     #[must_use]
-    pub fn initial_queue_wait(&self) -> Option<InitialQueueWait> {
-        self.initial_queue_wait
+    pub fn queue_time(&self) -> Option<QueueTime> {
+        self.queue_time
     }
 
     /// Returns all complete eligible polls across associated workers.
@@ -968,13 +968,13 @@ impl Poll {
         self.duration
     }
 
-    /// Returns the scheduling delay after a wake or the delay recorded at poll start.
+    /// Returns the poll delay after a wake or the delay recorded at poll start.
     ///
     /// When a wake overlaps the preceding poll, the wait starts when that poll finishes.
     /// Returns `None` when neither source establishes a delay.
     #[must_use]
-    pub fn scheduling_delay(&self) -> Option<Duration> {
-        self.scheduling_delay
+    pub fn poll_delay(&self) -> Option<Duration> {
+        self.poll_delay
     }
 
     /// Returns events confidently attributed to this poll.
@@ -991,7 +991,7 @@ impl Execution {
         self.worker
     }
 
-    /// Returns the retained materialization timestamp.
+    /// Returns the retained start timestamp.
     #[must_use]
     pub fn started_at(&self) -> EventTimestamp {
         self.started_at
@@ -1015,10 +1015,10 @@ impl Execution {
         self.duration
     }
 
-    /// Returns the producer-reported queue delay.
+    /// Returns the queue time from spawn to execution start when both events are retained.
     #[must_use]
-    pub fn queue_delay(&self) -> Duration {
-        self.queue_delay
+    pub fn queue_time(&self) -> Option<Duration> {
+        self.queue_time
     }
 
     /// Returns events confidently attributed to this execution.
@@ -1100,6 +1100,13 @@ struct WorkerBuilder {
     unparks: u64,
 }
 
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum FirstPoll {
+    Unseen,
+    Found { worker: ThreadId, at: EventTimestamp },
+    Unavailable,
+}
+
 struct TaskBuilder {
     key: TaskKey,
     parent: Option<TaskId>,
@@ -1109,11 +1116,12 @@ struct TaskBuilder {
     state: TaskState,
     kind: TaskKind,
     spawn_event_index: Option<usize>,
+    spawned_at: Option<EventTimestamp>,
     direct_event_indices: BTreeSet<usize>,
     polls: Vec<PollDraft>,
     execution: Option<ExecutionDraft>,
     blocking_start: Option<BlockingStart>,
-    initial_queue_wait: Option<InitialQueueWait>,
+    first_poll: FirstPoll,
     ready_at: Option<EventTimestamp>,
     last_poll_finish: Option<EventTimestamp>,
     wake_durations: Vec<Duration>,
@@ -1123,7 +1131,6 @@ struct BlockingStart {
     index: usize,
     thread: ThreadId,
     timestamp: EventTimestamp,
-    queue_duration_nanos: u64,
 }
 
 struct PollDraft {
@@ -1134,7 +1141,7 @@ struct PollDraft {
     started_at: EventTimestamp,
     finished_at: EventTimestamp,
     duration_nanos: u64,
-    scheduling_delay_nanos: Option<u64>,
+    poll_delay_nanos: Option<u64>,
     outcome: Option<TaskOutcome>,
     rejection: Option<DiagnosticKind>,
 }
@@ -1144,7 +1151,6 @@ struct ExecutionDraft {
     event_indices: Vec<usize>,
     started_at: EventTimestamp,
     finished_at: EventTimestamp,
-    queue_duration_nanos: u64,
     duration_nanos: u64,
     outcome: TaskOutcome,
 }
@@ -1323,14 +1329,14 @@ impl<'a> Finalizer<'a> {
         if let Some(worker_thread) = worker_thread {
             task.workers.insert(worker_thread);
         }
-        let scheduling_delay = task.observe(index, event, payload);
+        let poll_delay = task.observe(index, event, payload);
         if let Some(worker_thread) = worker_thread {
             let worker = runtime
                 .workers
                 .get_mut(&Some(worker_thread))
                 .expect("the event thread was inserted before task state was updated");
             match event.kind {
-                EventKind::TaskPollStarted | EventKind::TaskMaterialized | EventKind::BlockingTaskStarted => {
+                EventKind::TaskPollStarted | EventKind::BlockingTaskStarted => {
                     worker.current_task = Some(task_id);
                 }
                 EventKind::TaskPollFinished
@@ -1347,7 +1353,7 @@ impl<'a> Finalizer<'a> {
                 _ => {}
             }
         }
-        if let Some(delay) = scheduling_delay {
+        if let Some(delay) = poll_delay {
             self.scheduling_by_start.insert(index, delay);
         }
         if matches!(
@@ -1398,7 +1404,6 @@ impl<'a> Finalizer<'a> {
             event_indices: event_indices.expect("checked above"),
             started_at: start.timestamp,
             finished_at: event.timestamp,
-            queue_duration_nanos: start.queue_duration_nanos,
             duration_nanos,
             outcome,
         });
@@ -1478,7 +1483,7 @@ impl<'a> Finalizer<'a> {
                                 started_at,
                                 finished_at: event.timestamp,
                                 duration_nanos: event.timestamp.ticks().saturating_sub(started_at.ticks()),
-                                scheduling_delay_nanos: self.scheduling_by_start.get(&start.index).copied(),
+                                poll_delay_nanos: self.scheduling_by_start.get(&start.index).copied(),
                                 outcome: poll_outcome(payload.value_1).or_else(|| {
                                     let next = &self.storage.events[*indices.get(position + 1)?];
                                     adjacent_poll_outcome(event, next)
@@ -1636,7 +1641,7 @@ impl<'a> Finalizer<'a> {
                 finished_at: draft.finished_at,
                 outcome: draft.outcome,
                 duration: Duration::from_nanos(draft.duration_nanos),
-                scheduling_delay: draft.scheduling_delay_nanos.map(Duration::from_nanos),
+                poll_delay: draft.poll_delay_nanos.map(Duration::from_nanos),
                 events,
             });
         }
@@ -1644,23 +1649,37 @@ impl<'a> Finalizer<'a> {
         let execution = builder.execution.map(|draft| {
             task_event_indices.extend(draft.event_indices.iter().copied());
             let events = event_collection(self.storage, draft.event_indices);
+            let queue_time = builder
+                .spawned_at
+                .and_then(|spawned_at| draft.started_at.ticks().checked_sub(spawned_at.ticks()))
+                .map(Duration::from_nanos);
             Execution {
                 worker: draft.worker,
                 started_at: draft.started_at,
                 finished_at: draft.finished_at,
                 outcome: draft.outcome,
                 duration: Duration::from_nanos(draft.duration_nanos),
-                queue_delay: Duration::from_nanos(draft.queue_duration_nanos),
+                queue_time,
                 events,
             }
         });
         let events = event_collection(self.storage, task_event_indices.into_iter().collect());
         let poll_durations = polls.iter().map(|poll| poll.duration).collect::<Vec<_>>();
-        let initial_queue_wait = builder.initial_queue_wait.filter(|_| builder.kind == TaskKind::Asynchronous);
-        let scheduling = initial_queue_wait
+        let queue_time = if builder.kind == TaskKind::Asynchronous
+            && let (Some(spawned_at), FirstPoll::Found { worker, at }) = (builder.spawned_at, builder.first_poll)
+        {
+            at.ticks().checked_sub(spawned_at.ticks()).map(|nanos| QueueTime {
+                worker,
+                started_at: at,
+                duration: Duration::from_nanos(nanos),
+            })
+        } else {
+            None
+        };
+        let poll_delays = queue_time
             .into_iter()
             .map(|wait| wait.duration)
-            .chain(polls.iter().filter_map(|poll| poll.scheduling_delay))
+            .chain(polls.iter().filter_map(|poll| poll.poll_delay))
             .collect();
         let spawn_event = builder.spawn_event_index.and_then(|index| EventId::from_index(index).ok());
         let spawn_stack = builder.spawn_event_index.and_then(|index| self.storage.events[index].stack.clone());
@@ -1680,10 +1699,10 @@ impl<'a> Finalizer<'a> {
                 polls: count(polls.len()),
                 execution: execution.is_some(),
                 poll_time: duration_summary(poll_durations),
-                scheduling_time: duration_summary(scheduling),
+                poll_delay: duration_summary(poll_delays),
                 wake_time: duration_summary(builder.wake_durations.clone()),
             },
-            initial_queue_wait,
+            queue_time,
             polls: polls.into_boxed_slice(),
             execution,
             events,
@@ -1748,11 +1767,12 @@ impl TaskBuilder {
             state: TaskState::Unknown,
             kind: TaskKind::Unknown,
             spawn_event_index: None,
+            spawned_at: None,
             direct_event_indices: BTreeSet::new(),
             polls: Vec::new(),
             execution: None,
             blocking_start: None,
-            initial_queue_wait: None,
+            first_poll: FirstPoll::Unseen,
             ready_at: None,
             last_poll_finish: None,
             wake_durations: Vec::new(),
@@ -1785,24 +1805,47 @@ impl TaskBuilder {
         }
     }
 
+    fn observe_spawn(&mut self, index: usize, event: &CompactEvent, payload: RuntimeEvent, legacy_layout: bool) {
+        self.spawn_event_index.get_or_insert(index);
+        self.spawned_at.get_or_insert(event.timestamp);
+        self.parent = TaskId::from_raw(payload.related_id);
+        self.body_size = if legacy_layout && event.kind == EventKind::TaskSpawned {
+            payload.value_1.checked_sub(1)
+        } else {
+            (payload.value_0 != 0).then_some(payload.value_0)
+        };
+        self.set_active_state(TaskState::Queued);
+        if event.kind == EventKind::BlockingTaskSpawned {
+            self.kind = TaskKind::Blocking;
+        }
+    }
+
+    fn observe_poll_started(&mut self, event: &CompactEvent, payload: RuntimeEvent) -> Option<u64> {
+        self.kind = TaskKind::Asynchronous;
+        self.set_active_state(TaskState::Running);
+        let delay = self.poll_delay(event.timestamp, payload.type_id, payload.value_0, payload.value_1);
+        if self.first_poll == FirstPoll::Unseen {
+            self.first_poll = if delay.is_none() && payload.value_1 == 0 {
+                FirstPoll::Found {
+                    worker: event.thread_id,
+                    at: event.timestamp,
+                }
+            } else {
+                FirstPoll::Unavailable
+            };
+        }
+        delay
+    }
+
     fn observe(&mut self, index: usize, event: &CompactEvent, payload: RuntimeEvent) -> Option<u64> {
         let kind = event.kind;
-        let RuntimeEvent {
-            type_id: type_descriptor,
-            related_id: related,
-            value_0,
-            value_1,
-            ..
-        } = payload;
-        let legacy_layout = type_descriptor.is_none();
+        let legacy_layout = payload.type_id.is_none();
         if !legacy_layout
             && self.kind == TaskKind::Unknown
             && matches!(
                 kind,
                 EventKind::TaskSpawned
-                    | EventKind::TaskEnqueued
                     | EventKind::TaskReady
-                    | EventKind::TaskMaterialized
                     | EventKind::TaskCompleted
                     | EventKind::TaskCanceled
                     | EventKind::TaskPanicked
@@ -1811,52 +1854,48 @@ impl TaskBuilder {
             self.kind = TaskKind::Asynchronous;
         }
         if self.type_descriptor.is_none() {
-            self.type_descriptor = type_descriptor.or_else(|| match kind {
-                EventKind::TaskSpawned | EventKind::TaskEnqueued => TypeDescriptorId::from_raw(value_0),
-                EventKind::TaskMaterialized
-                | EventKind::TaskReady
+            self.type_descriptor = payload.type_id.or_else(|| match kind {
+                EventKind::TaskSpawned => TypeDescriptorId::from_raw(payload.value_0),
+                EventKind::TaskReady
                 | EventKind::TaskPollStarted
                 | EventKind::TaskPollFinished
                 | EventKind::TaskCompleted
                 | EventKind::TaskCanceled
-                | EventKind::TaskPanicked => TypeDescriptorId::from_raw(related),
+                | EventKind::TaskPanicked => TypeDescriptorId::from_raw(payload.related_id),
                 _ => None,
             });
         }
         match kind {
-            EventKind::TaskSpawned | EventKind::TaskEnqueued | EventKind::BlockingTaskSpawned | EventKind::BlockingTaskEnqueued => {
-                self.spawn_event_index.get_or_insert(index);
-                if legacy_layout && matches!(kind, EventKind::TaskSpawned | EventKind::TaskEnqueued) {
-                    self.parent = TaskId::from_raw(related);
-                    if kind == EventKind::TaskSpawned {
-                        self.body_size = value_1.checked_sub(1);
-                    }
-                // #[gamma::skip(cond.always_true, reason = "Enqueue payloads normalize their parent and body fields to zero, so treating them as spawned preserves None for both fields.")]
-                } else if matches!(kind, EventKind::TaskSpawned | EventKind::BlockingTaskSpawned) {
-                    self.parent = TaskId::from_raw(related);
-                    self.body_size = (value_0 != 0).then_some(value_0);
-                }
-                self.set_active_state(TaskState::Queued);
-                if matches!(kind, EventKind::BlockingTaskSpawned | EventKind::BlockingTaskEnqueued) {
-                    self.kind = TaskKind::Blocking;
-                }
+            EventKind::TaskSpawned | EventKind::BlockingTaskSpawned => {
+                self.observe_spawn(index, event, payload, legacy_layout);
             }
-            EventKind::TaskMaterialized | EventKind::BlockingTaskStarted => {
-                self.materialized(index, event, payload);
+            EventKind::BlockingTaskStarted => {
+                if payload.value_1 != 0 {
+                    self.body_size = Some(payload.value_1);
+                }
+                self.set_active_state(TaskState::Running);
+                self.kind = TaskKind::Blocking;
+                self.blocking_start = Some(BlockingStart {
+                    index,
+                    thread: event.thread_id,
+                    timestamp: event.timestamp,
+                });
             }
             EventKind::TaskReady => {
+                if self.first_poll == FirstPoll::Unseen {
+                    self.first_poll = FirstPoll::Unavailable;
+                }
                 self.ready_at = Some(event.timestamp);
                 self.set_active_state(TaskState::Queued);
             }
-            EventKind::TaskPollStarted => {
-                self.kind = TaskKind::Asynchronous;
-                self.set_active_state(TaskState::Running);
-                return self.poll_delay(event.timestamp, type_descriptor, value_0, value_1);
-            }
+            EventKind::TaskPollStarted => return self.observe_poll_started(event, payload),
             EventKind::TaskPollFinished => {
+                if self.first_poll == FirstPoll::Unseen {
+                    self.first_poll = FirstPoll::Unavailable;
+                }
                 self.kind = TaskKind::Asynchronous;
                 self.last_poll_finish = Some(event.timestamp);
-                if let Some(outcome) = poll_outcome(value_1) {
+                if let Some(outcome) = poll_outcome(payload.value_1) {
                     self.state = state_from_outcome(outcome);
                 } else {
                     self.set_active_state(if self.ready_at.is_some() {
@@ -1883,33 +1922,6 @@ impl TaskBuilder {
         // #[gamma::skip(option.none_to_some, reason = "Only poll-start return values are read. Other lifecycle event indexes are never queried as poll starts.")]
         None
     }
-
-    fn materialized(&mut self, index: usize, event: &CompactEvent, payload: RuntimeEvent) {
-        self.body_size = if payload.type_id.is_none() && event.kind == EventKind::TaskMaterialized {
-            payload.value_1.checked_sub(1)
-        } else {
-            (payload.value_1 != 0).then_some(payload.value_1)
-        };
-        self.set_active_state(TaskState::Running);
-        if event.kind == EventKind::BlockingTaskStarted {
-            self.kind = TaskKind::Blocking;
-            self.blocking_start = Some(BlockingStart {
-                index,
-                thread: event.thread_id,
-                timestamp: event.timestamp,
-                queue_duration_nanos: payload.value_0,
-            });
-        } else {
-            self.initial_queue_wait.get_or_insert_with(|| InitialQueueWait {
-                worker: event.thread_id,
-                activated_at: event.timestamp,
-                duration: Duration::from_nanos(payload.value_0),
-            });
-            if self.kind == TaskKind::Unknown {
-                self.kind = TaskKind::Asynchronous;
-            }
-        }
-    }
 }
 
 impl Worker {
@@ -1922,13 +1934,8 @@ impl Worker {
             parks: builder.parks,
             unparks: builder.unparks,
             poll_time: duration_summary(task_groups.iter().flat_map(|group| group.poll_durations.iter().copied()).collect()),
-            scheduling_time: duration_summary(
-                task_groups
-                    .iter()
-                    .flat_map(|group| group.scheduling_delays.iter().copied())
-                    .collect(),
-            ),
-            queue_time: duration_summary(task_groups.iter().flat_map(|group| group.queue_delays.iter().copied()).collect()),
+            poll_delay: duration_summary(task_groups.iter().flat_map(|group| group.poll_delays.iter().copied()).collect()),
+            queue_time: duration_summary(task_groups.iter().flat_map(|group| group.queue_times.iter().copied()).collect()),
             execution_time: duration_summary(
                 task_groups
                     .iter()
@@ -1960,14 +1967,17 @@ impl TaskGroup {
             .filter(|execution| Some(execution.worker) == worker)
             .collect::<Vec<_>>();
         let poll_durations = local_polls.iter().map(|poll| poll.duration).collect::<Vec<_>>();
-        let scheduling_delays = tasks
+        let poll_delays = tasks
             .iter()
-            .filter_map(|task| task.initial_queue_wait)
+            .filter_map(|task| task.queue_time)
             .filter(|wait| Some(wait.worker) == worker)
             .map(|wait| wait.duration)
-            .chain(local_polls.iter().filter_map(|poll| poll.scheduling_delay))
+            .chain(local_polls.iter().filter_map(|poll| poll.poll_delay))
             .collect::<Vec<_>>();
-        let queue_delays = local_executions.iter().map(|execution| execution.queue_delay).collect::<Vec<_>>();
+        let queue_times = local_executions
+            .iter()
+            .filter_map(|execution| execution.queue_time)
+            .collect::<Vec<_>>();
         let execution_durations = local_executions.iter().map(|execution| execution.duration).collect::<Vec<_>>();
         let summary = TaskGroupSummary {
             tasks: count(tasks.len()),
@@ -1975,8 +1985,8 @@ impl TaskGroup {
             executions: count(local_executions.len()),
             outcomes: task_outcomes(&tasks),
             poll_time: duration_summary(poll_durations.clone()),
-            scheduling_time: duration_summary(scheduling_delays.clone()),
-            queue_time: duration_summary(queue_delays.clone()),
+            poll_delay: duration_summary(poll_delays.clone()),
+            queue_time: duration_summary(queue_times.clone()),
             execution_time: duration_summary(execution_durations.clone()),
         };
         Self {
@@ -1987,8 +1997,8 @@ impl TaskGroup {
             body_size: tasks.iter().find_map(|task| task.body_size),
             tasks,
             poll_durations: poll_durations.into_boxed_slice(),
-            scheduling_delays: scheduling_delays.into_boxed_slice(),
-            queue_delays: queue_delays.into_boxed_slice(),
+            poll_delays: poll_delays.into_boxed_slice(),
+            queue_times: queue_times.into_boxed_slice(),
             execution_durations: execution_durations.into_boxed_slice(),
         }
     }
@@ -2266,7 +2276,7 @@ fn state_from_outcome(outcome: TaskOutcome) -> TaskState {
 
 fn worker_kind(kind: EventKind, duration_nanos: u64) -> Option<WorkerKind> {
     match kind {
-        EventKind::TaskMaterialized | EventKind::TaskPollStarted | EventKind::TaskPollFinished => Some(WorkerKind::Asynchronous),
+        EventKind::TaskPollStarted | EventKind::TaskPollFinished => Some(WorkerKind::Asynchronous),
         EventKind::BlockingTaskStarted | EventKind::BlockingTaskCompleted | EventKind::BlockingTaskPanicked => Some(WorkerKind::Blocking),
         EventKind::BlockingTaskCanceled if duration_nanos != 0 => Some(WorkerKind::Blocking),
         _ => None,
@@ -2283,15 +2293,12 @@ fn is_worker_lifecycle(kind: EventKind) -> bool {
 fn task_id(kind: EventKind, subject: u64, related: u64) -> Option<TaskId> {
     let raw = match kind {
         EventKind::TaskSpawned
-        | EventKind::TaskEnqueued
-        | EventKind::TaskMaterialized
         | EventKind::TaskPollStarted
         | EventKind::TaskPollFinished
         | EventKind::TaskCompleted
         | EventKind::TaskCanceled
         | EventKind::TaskPanicked
         | EventKind::BlockingTaskSpawned
-        | EventKind::BlockingTaskEnqueued
         | EventKind::BlockingTaskStarted
         | EventKind::BlockingTaskCompleted
         | EventKind::BlockingTaskCanceled
@@ -2362,7 +2369,7 @@ impl std::fmt::Debug for Poll {
             .field("id", &self.id)
             .field("worker", &self.worker)
             .field("duration", &self.duration)
-            .field("scheduling_delay", &self.scheduling_delay)
+            .field("poll_delay", &self.poll_delay)
             .field("events", &self.events.len())
             .finish_non_exhaustive()
     }
@@ -2373,7 +2380,7 @@ impl std::fmt::Debug for Execution {
         f.debug_struct("Execution")
             .field("worker", &self.worker)
             .field("duration", &self.duration)
-            .field("queue_delay", &self.queue_delay)
+            .field("queue_time", &self.queue_time)
             .field("events", &self.events.len())
             .finish_non_exhaustive()
     }
@@ -2543,7 +2550,7 @@ mod tests {
             started_at: EventTimestamp::from_ticks(started_at),
             finished_at: EventTimestamp::from_ticks(finished_at),
             duration_nanos: 1,
-            scheduling_delay_nanos: None,
+            poll_delay_nanos: None,
             outcome: None,
             rejection: None,
         };

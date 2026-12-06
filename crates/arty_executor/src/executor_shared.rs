@@ -157,8 +157,7 @@ impl ExecutorShared {
             Self::reject_task::<F::Output, _, _>(observer, monitoring.take(), completion, self.shutdown().cause());
             return;
         }
-        if let Some(mut monitoring) = monitoring {
-            monitoring.materialized();
+        if let Some(monitoring) = monitoring {
             self.register_task(identity, future, observer, Monitored::new(monitoring), completion);
         } else {
             self.register_task(identity, future, observer, Unmonitored, completion);
@@ -178,7 +177,7 @@ impl ExecutorShared {
         // TaskObserver requires non-panicking cleanup. Do not add containment
         // for an observer that violates that contract.
         drop(observer);
-        if let Some(task) = monitoring {
+        if let Some(mut task) = monitoring {
             task.complete(seismograph_runtime::TaskOutcome::Cancelled);
         }
         completion.cancelled(cause);

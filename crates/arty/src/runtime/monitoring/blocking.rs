@@ -6,110 +6,8 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use seismograph_runtime::blocking::Task;
-
 use super::LateWorkers;
-use crate::task::preparation::BlockingFunction;
-
-pub(crate) enum BlockingJob {
-    Plain(Box<dyn FnOnce() + Send + 'static>),
-    Monitored(Box<dyn MonitoredBlockingJob>),
-}
-
-impl BlockingJob {
-    pub(crate) fn prepare<F, R>(task: BlockingFunction<F, R>, monitoring: Option<Task>) -> Self
-    where
-        F: FnOnce() -> R + Send + 'static,
-        R: Send + 'static,
-    {
-        match monitoring {
-            Some(monitoring) => Self::Monitored(Box::new(MonitoredTask {
-                task: Some(task),
-                monitoring: Some(monitoring),
-                enqueued: false,
-            })),
-            None => Self::Plain(Box::new(move || task.run(|_| {}))),
-        }
-    }
-
-    pub(crate) fn enqueue(&mut self, queue_len: u64) {
-        if let Self::Monitored(body) = self {
-            body.enqueue(queue_len);
-        }
-    }
-
-    pub(crate) fn started(&mut self) {
-        if let Self::Monitored(body) = self {
-            body.started();
-        }
-    }
-
-    pub(crate) fn run(self, canceled: bool) -> std::thread::Result<()> {
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            if canceled {
-                drop(self);
-            } else {
-                match self {
-                    Self::Plain(body) => body(),
-                    Self::Monitored(body) => body.run(),
-                }
-            }
-        }))
-    }
-}
-
-pub(crate) trait MonitoredBlockingJob: Send {
-    fn enqueue(&mut self, queue_len: u64);
-    fn started(&mut self);
-    fn run(self: Box<Self>);
-}
-
-struct MonitoredTask<F, R: Send + 'static> {
-    task: Option<BlockingFunction<F, R>>,
-    monitoring: Option<Task>,
-    enqueued: bool,
-}
-
-impl<F, R> MonitoredBlockingJob for MonitoredTask<F, R>
-where
-    F: FnOnce() -> R + Send + 'static,
-    R: Send + 'static,
-{
-    fn enqueue(&mut self, queue_len: u64) {
-        if !self.enqueued {
-            self.monitoring
-                .as_mut()
-                .expect("a blocking task retains monitoring until completion")
-                .enqueued(queue_len);
-            self.enqueued = true;
-        }
-    }
-
-    fn started(&mut self) {
-        self.monitoring
-            .as_mut()
-            .expect("a blocking task retains monitoring until completion")
-            .started();
-    }
-
-    fn run(mut self: Box<Self>) {
-        let task = self.task.take().expect("a blocking callback runs exactly once");
-        let monitoring = self.monitoring.take().expect("a blocking task retains monitoring until completion");
-        task.run(move |outcome| {
-            monitoring.complete(outcome);
-        });
-    }
-}
-
-impl<F, R: Send + 'static> Drop for MonitoredTask<F, R> {
-    fn drop(&mut self) {
-        if self.task.is_some()
-            && let Some(task) = self.monitoring.take()
-        {
-            task.complete(seismograph_runtime::TaskOutcome::Cancelled);
-        }
-    }
-}
+use crate::task::preparation::BlockingJob;
 
 /// Source of identities that tell the monitoring of different application pools apart.
 static NEXT_POOL: AtomicU64 = AtomicU64::new(1);
@@ -157,13 +55,12 @@ impl PoolMonitoring {
     }
 
     /// Runs `body` on the calling thread, and records it on the monitoring worker of the thread.
-    pub(crate) fn run(&self, mut body: BlockingJob) -> std::thread::Result<()> {
+    pub(crate) fn run(&self, body: BlockingJob) -> std::thread::Result<()> {
         let Some(worker) = self.current_worker() else {
-            return body.run(false);
+            return std::panic::catch_unwind(std::panic::AssertUnwindSafe(body));
         };
         let _running = Running::enter(&worker);
-        body.started();
-        body.run(false)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(body))
     }
 
     /// Returns the monitoring worker of the calling thread, and registers it on first use.
@@ -319,18 +216,17 @@ mod tests {
     }
 
     #[test]
-    fn monitored_jobs_tolerate_missing_queue_and_execution_transitions() {
+    fn monitored_jobs_run_both_monitored_and_unmonitored_bodies() {
         let _monitoring = crate::runtime::monitoring::TEST_LOCK.lock().unwrap();
         seismograph::recorder(Configuration::default().runtime_tasks(Policy::enabled()));
         let runtime = Runtime::builder("blocking-job-transitions").build();
         let monitoring = runtime.blocking_task(TaskIdentity::from_location(std::panic::Location::caller()));
         let pool = JoinHandlePool::new(Shutdown::default());
-        let (mut job, handle) = prepare_blocking(&pool, || 1, monitoring);
-        job.started();
-        job.run(false).unwrap();
+        let (job, handle) = prepare_blocking(&pool, || 1, monitoring);
+        job();
         assert_eq!(futures::executor::block_on(handle).unwrap(), 1);
         let (job, handle) = prepare_blocking(&pool, || 2, None);
-        job.run(false).unwrap();
+        job();
         assert_eq!(futures::executor::block_on(handle).unwrap(), 2);
 
         seismograph::recorder(Configuration::default());
@@ -357,7 +253,10 @@ mod tests {
         });
         let runtime = Runtime::builder("blocking-job-cancellation").build();
         let identity = TaskIdentity::from_location(std::panic::Location::caller());
-        let monitoring = runtime.blocking_task(identity);
+        let mut monitoring = runtime.blocking_task(identity);
+        if let Some(task) = &mut monitoring {
+            task.spawned(seismograph_runtime::TaskProperties::default);
+        }
         let pool = JoinHandlePool::new(Shutdown::default());
         let (job, _handle) = prepare_blocking(&pool, || 1, monitoring);
 

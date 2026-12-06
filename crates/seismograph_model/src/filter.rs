@@ -19,7 +19,7 @@ pub enum RuntimeStackMode {
     /// Classify each runtime event by its own captured stack.
     #[default]
     Event,
-    /// Classify task activity by the first retained spawn or enqueue stack.
+    /// Classify task activity by the first retained spawn stack.
     Spawn,
 }
 

@@ -11,9 +11,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[cfg(all(test, feature = "test-util"))]
 use tests::ScriptedCondvar as Condvar;
 
-use crate::runtime::monitoring::BlockingJob;
 use crate::runtime::threads::PoolContext;
 use crate::runtime::worker::blocking::LocalWorker;
+use crate::task::preparation::BlockingJob;
 
 pub(super) struct QueuedJob {
     pub(super) body: BlockingJob,
@@ -42,7 +42,7 @@ impl Queue {
     }
 
     #[inline]
-    pub(super) fn push(&self, mut job: QueuedJob) -> bool {
+    pub(super) fn push(&self, job: QueuedJob) -> bool {
         let mut state = self
             .state
             .lock()
@@ -52,8 +52,6 @@ impl Queue {
             drop(job);
             return false;
         }
-        job.body
-            .enqueue(u64::try_from(state.jobs.len()).expect("blocking queue length fits u64"));
         state.jobs.push_back(job);
         drop(state);
         self.ready.notify_one();
@@ -172,7 +170,7 @@ mod tests {
         queue.stop();
 
         assert!(!queue.push(QueuedJob {
-            body: BlockingJob::Plain(Box::new(move || drop(capture))),
+            body: Box::new(move || drop(capture)),
             shutdown: None,
             forwarded: None,
         }));

@@ -811,17 +811,17 @@ fn poll_sorting_and_navigation_follow_the_selected_contract() {
             poll_executions: vec![
                 PollExecution {
                     interval: Interval { start: 10, end: 20 },
-                    scheduling_delay_nanos: Some(30),
+                    poll_delay: Some(std::time::Duration::from_nanos(30)),
                     identity: None,
                 },
                 PollExecution {
                     interval: Interval { start: 30, end: 60 },
-                    scheduling_delay_nanos: None,
+                    poll_delay: None,
                     identity: None,
                 },
                 PollExecution {
                     interval: Interval { start: 70, end: 90 },
-                    scheduling_delay_nanos: Some(30),
+                    poll_delay: Some(std::time::Duration::from_nanos(30)),
                     identity: None,
                 },
             ],
@@ -838,7 +838,7 @@ fn poll_sorting_and_navigation_follow_the_selected_contract() {
     assert_eq!(sorted_task_poll_orders(&task, view), vec![0, 2, 1]);
     view.poll_descending = true;
     assert_eq!(sorted_task_poll_orders(&task, view), vec![1, 2, 0]);
-    view.poll_sort = TaskPollSort::SchedulingDelay;
+    view.poll_sort = TaskPollSort::PollDelay;
     view.poll_descending = false;
     assert_eq!(sorted_task_poll_orders(&task, view), vec![0, 2, 1]);
     view.poll_descending = true;
@@ -883,7 +883,7 @@ fn poll_sorting_and_navigation_follow_the_selected_contract() {
                         start: index * 10,
                         end: index * 10 + 1,
                     },
-                    scheduling_delay_nanos: None,
+                    poll_delay: None,
                     identity: None,
                 })
                 .collect(),
@@ -900,11 +900,12 @@ fn poll_sorting_and_navigation_follow_the_selected_contract() {
 }
 
 #[test]
-fn scheduling_delay_comparison_preserves_ties_and_places_unknown_last() {
-    assert_eq!(compare_scheduling_delays(Some(30), Some(30)), std::cmp::Ordering::Equal);
-    assert_eq!(compare_scheduling_delays(Some(30), None), std::cmp::Ordering::Less);
-    assert_eq!(compare_scheduling_delays(None, Some(30)), std::cmp::Ordering::Greater);
-    assert_eq!(compare_scheduling_delays(None, None), std::cmp::Ordering::Equal);
+fn poll_delay_comparison_preserves_ties_and_places_unknown_last() {
+    let delay = std::time::Duration::from_nanos(30);
+    assert_eq!(compare_poll_delays(Some(delay), Some(delay)), std::cmp::Ordering::Equal);
+    assert_eq!(compare_poll_delays(Some(delay), None), std::cmp::Ordering::Less);
+    assert_eq!(compare_poll_delays(None, Some(delay)), std::cmp::Ordering::Greater);
+    assert_eq!(compare_poll_delays(None, None), std::cmp::Ordering::Equal);
 }
 
 #[test]

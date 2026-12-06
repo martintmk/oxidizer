@@ -8,11 +8,11 @@ expression: render(&app)
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
 Runtime: runtime #1 (#1) | Async workers | Blocking workers                                                 ┌ Async Worker Activity ───────────────────────────────────────────────┐
 ┌ Async Workers · 1-1 of 1 · 0 live tasks ─────────────────────────────────────────────────────────────────┐│Thread       : -                                                      │
-│Thread▲            State    ypes Tasks  Polls   Max poll  Avg sched  Max sched                            ││Current task : -                                                      │
+│Thread▲            State    ypes Tasks  Polls   Max poll  Avg delay  Max delay                            ││Current task : -                                                      │
 │#1                 Unknown     1     1      0          -          -          -                            ││Park events  : 0                                                      │
 │                                                                                                          ││Unpark events: 0                                                      │
 │                                                                                                          │└──────────────────────────────────────────────────────────────────────┘
-│                                                                                                          │┌ Poll duration ───────────────────┐┌ Scheduling delay ────────────────┐
+│                                                                                                          │┌ Poll duration ───────────────────┐┌ Poll delay ──────────────────────┐
 │                                                                                                          ││No completed duration samples.    ││No completed duration samples.    │
 │                                                                                                          ││                                  ││                                  │
 │                                                                                                          ││                                  ││                                  │
@@ -28,7 +28,7 @@ Runtime: runtime #1 (#1) | Async workers | Blocking workers                     
 │                                                                                                          ││                                  ││                                  │
 └──────────────────────────────────────────────────────────────────────────────────────────────────────────┘└ n=0 · min - · mean - · max - ────┘└ n=0 · min - · mean - · max - ────┘
 ┌ Async Task Types · #1 · 1-1 of 1 · 1 spawned ────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┐
-│Spawned at                                   Future B    Total     Live     Polls▼    Avg sched    Max sched     Avg poll     Max poll                                            │
+│Location                                     Future B    Total     Live     Polls▼    Avg delay    Max delay     Avg poll     Max poll                                            │
 │#11                                                 -        1        0          0            -            -            -            -                                            │
 │                                                                                                                                                                                  │
 │                                                                                                                                                                                  │

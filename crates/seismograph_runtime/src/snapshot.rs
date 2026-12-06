@@ -106,7 +106,7 @@ pub struct Runtime {
     pub created_at: EventTimestamp,
     /// Runtime retirement time, when stopped.
     pub retired_at: Option<EventTimestamp>,
-    /// Spawn locations registered by this runtime.
+    /// Task locations registered by this runtime.
     pub task_locations: Vec<TaskLocation>,
 }
 
@@ -153,7 +153,7 @@ impl Runtime {
         self
     }
 
-    /// Sets the spawn locations registered by this runtime.
+    /// Sets the task locations registered by this runtime.
     #[must_use]
     pub fn task_locations(mut self, task_locations: Vec<TaskLocation>) -> Self {
         self.task_locations = task_locations;
@@ -167,7 +167,7 @@ impl Runtime {
 pub struct Snapshot {
     /// Active logical runtimes.
     pub runtimes: Vec<Runtime>,
-    /// Process-wide spawn locations, including locations from stopped runtimes.
+    /// Process-wide task locations, including locations from stopped runtimes.
     pub task_locations: Vec<TaskLocation>,
 }
 
@@ -188,7 +188,7 @@ impl Snapshot {
         self
     }
 
-    /// Sets the process-wide spawn locations.
+    /// Sets the process-wide task locations.
     #[must_use]
     pub fn task_locations(mut self, task_locations: Vec<TaskLocation>) -> Self {
         self.task_locations = task_locations;

@@ -8,13 +8,12 @@
 //!
 //! [`RuntimeBuilder`] creates a [`Runtime`]. Asynchronous tasks use the `Task*`
 //! event kinds. Blocking tasks use the `BlockingTask*` event kinds. Each task
-//! uses one handle for its complete lifecycle. Observation methods mutably borrow the
-//! handle. [`asynchronous::Task::complete`] and [`blocking::Task::complete`]
-//! consume it. Dropping a spawned or enqueued task records cancellation.
+//! uses one handle for its complete lifecycle. Observation methods borrow the
+//! handle. Dropping a spawned task without calling [`asynchronous::Task::complete`]
+//! or [`blocking::Task::complete`] records cancellation.
 //!
-//! The recorder thread that emits materialization, poll, or blocking execution
-//! events identifies the logical worker. The producer does not assign a second
-//! worker identity.
+//! The recorder thread that emits poll or blocking execution events identifies
+//! the logical worker. The producer does not assign a second worker identity.
 //!
 //! # Contract
 //!
@@ -38,22 +37,19 @@
 //! completes. Create it even when the application does not start a Seismograph
 //! monitor connection.
 //!
-//! When an asynchronous task is spawned, call [`Runtime::async_task`]. Call
-//! [`asynchronous::Task::enqueued`] when the task enters the executor queue.
-//! Call [`asynchronous::Task::materialized`] when the executor materializes
-//! the task future for registration. Call
-//! [`asynchronous::Task::poll_started`] before each poll. Call
-//! [`asynchronous::Task::poll_finished`] after a pending poll. Call
-//! [`asynchronous::Task::complete`] after a terminal poll.
+//! When an asynchronous task is spawned, call [`Runtime::async_task`], then call
+//! [`asynchronous::Task::spawned`]. Call [`asynchronous::Task::poll_started`]
+//! before each poll. Call [`asynchronous::Task::poll_finished`] after a pending
+//! poll. Call [`asynchronous::Task::complete`] after a terminal poll.
 //!
 //! Task creation returns `None` when runtime-task recording is off. If
 //! recording starts for an existing executor task, create a handle before its
 //! next recorded observation. The model accepts missing earlier events.
 //!
-//! For blocking work, call [`Runtime::blocking_task`] at submission. Call
-//! [`blocking::Task::enqueued`] while the queue lock supplies the queue length.
-//! Call [`blocking::Task::started`] when execution starts. Call
-//! [`blocking::Task::complete`] after the function returns or panics.
+//! For blocking work, call [`Runtime::blocking_task`] at submission, then call
+//! [`blocking::Task::spawned`]. Call [`blocking::Task::started`] when execution
+//! starts. Call [`blocking::Task::complete`] after the function returns or
+//! panics.
 //!
 //! Keep the disabled path short. Do not add a task registry, provider callback,
 //! mutex, clock read, or shared-reference clone to the disabled task path.
@@ -73,8 +69,6 @@
 //!     .async_task(identity)
 //!     .expect("runtime task recording is enabled");
 //! task.spawned(TaskProperties::default);
-//! task.enqueued(0);
-//! task.materialized();
 //! task.poll_started();
 //! task.poll_finished();
 //! task.complete(TaskOutcome::Completed);

@@ -178,7 +178,7 @@ impl Runtime {
         self.owner.handle.control.registered
     }
 
-    /// Captures the runtime and its task spawn locations.
+    /// Captures the runtime and its task locations.
     #[must_use]
     pub fn capture(&self) -> RuntimeSnapshot {
         self.owner.handle.capture()

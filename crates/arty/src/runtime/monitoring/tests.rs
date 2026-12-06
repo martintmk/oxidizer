@@ -100,8 +100,7 @@ fn newly_recorded_async_tasks_emit_the_complete_lifecycle() {
     let events = events(runtime_id);
 
     for kind in [
-        EventKind::TaskEnqueued,
-        EventKind::TaskMaterialized,
+        EventKind::TaskSpawned,
         EventKind::TaskPollStarted,
         EventKind::TaskPollFinished,
         EventKind::TaskCompleted,

@@ -520,7 +520,7 @@ mod tests {
                     .iter()
                     .map(|(start, end, identity)| PollExecution {
                         interval: Interval { start: *start, end: *end },
-                        scheduling_delay_nanos: None,
+                        poll_delay: None,
                         identity: Some(*identity),
                     })
                     .collect(),
