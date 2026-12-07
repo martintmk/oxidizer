@@ -5401,14 +5401,18 @@ dependencies = [
 name = "seismograph_rallocator"
 version = "0.6.0"
 dependencies = [
+ "postcard",
  "seismograph",
+ "serde",
 ]
 
 [[package]]
 name = "seismograph_runtime"
 version = "0.6.0"
 dependencies = [
+ "postcard",
  "seismograph",
+ "serde",
 ]
 
 [[package]]

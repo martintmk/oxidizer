@@ -16,8 +16,8 @@
 Backend-aware allocator observations for Seismograph.
 
 [`snapshot::Snapshot`][__link0] combines a shared observation header with typed
-[`snmalloc`][__link1] or [`mimalloc`][__link2] state. Its schema-5 codec reads both backends.
-Other schemas are rejected. Allocation events remain independent of
+[`snmalloc`][__link1] or [`mimalloc`][__link2] state. The decoder reads both backends.
+Allocation events remain independent of
 backend state in the surrounding Seismograph container.
 
 Mimalloc state includes bounded page summaries from owner threads and
@@ -79,7 +79,7 @@ Its capture callback encodes borrowed stack rows into System-backed `SourceData`
 This crate was developed as part of <a href="https://github.com/microsoft/oxidizer">The Oxidizer Project</a>. Browse this crate's <a href="https://github.com/microsoft/oxidizer/tree/main/crates/seismograph_rallocator">source code</a>.
 </sub>
 
- [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbw7Ld7e-ppCEbfBTJFts6MhkbazYIyWwJQfkbRlzqWLynR3FhZIGCdnNlaXNtb2dyYXBoX3JhbGxvY2F0b3JlMC42LjA
+ [__cargo_doc2readme_dependencies_info]: ggGmYW0CYXZlMC43LjNhdIQborR2_k_xJd4bTcf2krrNPIcbP72Pw1UdRjkbim_eMDe2BBthYvRhcoQbjDUwUVzy2iIbqrWdC9KRe5QbovQjabCXVdsbnN321_RepSxhZIGCdnNlaXNtb2dyYXBoX3JhbGxvY2F0b3JlMC42LjA
  [__link0]: https://docs.rs/seismograph_rallocator/0.6.0/seismograph_rallocator/?search=snapshot::Snapshot
  [__link1]: https://docs.rs/seismograph_rallocator/0.6.0/seismograph_rallocator/snmalloc/index.html
  [__link10]: https://docs.rs/seismograph_rallocator/0.6.0/seismograph_rallocator/?search=encode_with_owners

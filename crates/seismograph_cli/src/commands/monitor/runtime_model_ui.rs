@@ -1957,16 +1957,14 @@ mod tests {
     }
 
     fn runtime_location_source(type_descriptor: u64, file: &str, line: u32, column: u32) -> SourceSnapshot {
-        let mut data = b"SEISRUNT".to_vec();
-        data.extend(1_u16.to_le_bytes());
-        data.extend(seismograph_runtime::snapshot::source::SCHEMA_VERSION.to_le_bytes());
-        data.extend(0_u32.to_le_bytes());
-        data.extend(1_u32.to_le_bytes());
-        data.extend(type_descriptor.to_le_bytes());
-        data.extend(u32::try_from(file.len()).unwrap().to_le_bytes());
-        data.extend(line.to_le_bytes());
-        data.extend(column.to_le_bytes());
-        data.extend(file.as_bytes());
+        let snapshot =
+            seismograph_runtime::snapshot::Snapshot::new().task_locations(vec![seismograph_runtime::snapshot::TaskLocation::new(
+                seismograph::recorder::runtime::TypeDescriptorId::from_raw(type_descriptor).unwrap(),
+                file,
+                line,
+                column,
+            )]);
+        let data = seismograph_runtime::snapshot::encode(&snapshot).unwrap();
         SourceSnapshot::new(
             seismograph_runtime::snapshot::source::ID,
             "runtime",

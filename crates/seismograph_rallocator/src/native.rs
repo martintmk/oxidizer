@@ -1,7 +1,7 @@
 // Copyright (c) Microsoft Corporation.
 // Licensed under the MIT License.
 
-//! Native v4 owner observations, separate from application allocation events.
+//! Native owner observations, separate from application allocation events.
 
 // Preserve existing snmalloc control paths. New code uses the backend-neutral
 // snapshot module; both paths refer to the same process-wide controls.
@@ -222,7 +222,7 @@ pub struct GlobalState {
     pub global_refill_bytes: u64,
 }
 
-/// Native v4 state payload; allocation events remain in the Seismograph container.
+/// Native state payload. Allocation events remain in the Seismograph container.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Snapshot {
     /// Process-relative monotonic collection time.

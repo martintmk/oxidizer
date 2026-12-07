@@ -10,6 +10,9 @@ use seismograph_rallocator::native::{
 };
 use seismograph_rallocator::{ErrorKind, decode, encode, encode_with_owners, encoded_len, encoded_len_with_owners};
 
+#[path = "support/wire.rs"]
+mod wire;
+
 #[test]
 fn empty_observation_defaults_and_freshness_labels_preserve_unknown_state() {
     assert_eq!(Observation::default(), Observation::EMPTY);
@@ -77,11 +80,9 @@ fn inventory_validation_rejects_zero_ids_missing_observations_and_oversized_rows
 
 #[test]
 fn decoded_inventory_count_must_agree_with_capture_metadata() {
-    let mut encoded = bytes(&fixture());
-    encoded[36..44].copy_from_slice(&0_u64.to_le_bytes());
+    let encoded = wire::edit_header(&bytes(&fixture()), |header| header.0[3] = 0);
     assert_eq!(decode(&encoded).unwrap_err().kind(), ErrorKind::Malformed);
-    let mut encoded = bytes(&fixture());
-    encoded[44] = 1;
+    let encoded = wire::edit_header(&bytes(&fixture()), |header| header.1 = true);
     assert_eq!(decode(&encoded).unwrap_err().kind(), ErrorKind::Malformed);
 }
 
@@ -248,11 +249,9 @@ fn codec_display_propagates_formatter_failure() {
 fn codec_overwrites_poison_and_preserves_borrowed_fields() {
     let snapshot = fixture();
     let length = encoded_len(&snapshot).unwrap();
-    assert_eq!(length, 12122);
     let mut output = vec![0xa5; length];
     assert_eq!(encode(&snapshot, &mut output).unwrap(), length);
     assert_eq!(decode(&output).unwrap(), snapshot);
-    assert_eq!(&output[..12], b"RALLOCV4\x05\0\x01\0");
     let metadata = Snapshot {
         owners: Vec::new(),
         ..snapshot
@@ -316,7 +315,7 @@ fn codec_errors_have_exact_context() {
             ErrorKind::UnsupportedSchema(_) => invalid[8..10].copy_from_slice(&9_u16.to_le_bytes()),
             ErrorKind::Truncated => invalid.truncate(11),
             ErrorKind::LengthMismatch => invalid.push(0),
-            ErrorKind::LengthOverflow => invalid[46..50].copy_from_slice(&65537_u32.to_le_bytes()),
+            ErrorKind::LengthOverflow => invalid = wire::edit_header(&invalid, |header| header.3 = 65537),
             ErrorKind::Malformed => invalid[11] = 1,
             ErrorKind::DuplicateOwner | ErrorKind::UnsupportedBackend(_) => unreachable!(),
         }
@@ -523,25 +522,29 @@ fn trailing_input_and_wrong_output_lengths_are_rejected() {
 
 #[test]
 fn forged_inventory_count_cannot_allocate_unbounded_memory() {
-    let mut bytes = bytes(&Snapshot::default());
-    bytes[46..50].copy_from_slice(&u32::MAX.to_le_bytes());
+    let bytes = wire::edit_header(&bytes(&Snapshot::default()), |header| header.3 = u32::MAX);
     assert_eq!(decode(&bytes).unwrap_err().kind(), ErrorKind::LengthOverflow);
 }
 
 #[test]
 fn strict_flags_schema_reserved_and_source_tags() {
     let original = bytes(&fixture());
+    let first = wire::owners_start(&original);
+    let owner_flags = wire::counters_end(&original, first, 2);
+    let observation = owner_flags + 3;
+    let slab_flag = wire::counters_end(&original, observation, 5);
+    let class_flag = wire::counters_end(&original, slab_flag + 1, 6);
     for (offset, value, expected) in [
         (0, 0, ErrorKind::InvalidMagic),
         (8, 1, ErrorKind::UnsupportedSchema(1)),
         (10, 0, ErrorKind::Malformed),
-        (44, 2, ErrorKind::Malformed),
-        (45, 2, ErrorKind::Malformed),
-        (595 + 16, 2, ErrorKind::Malformed),
-        (595 + 17, 5, ErrorKind::Malformed),
-        (595 + 18, 2, ErrorKind::Malformed),
-        (595 + 19 + 40, 2, ErrorKind::Malformed),
-        (595 + 19 + 41 + 48, 2, ErrorKind::Malformed),
+        (wire::header_flag(&original, 0), 2, ErrorKind::Malformed),
+        (wire::header_flag(&original, 1), 2, ErrorKind::Malformed),
+        (owner_flags, 2, ErrorKind::Malformed),
+        (owner_flags + 1, 5, ErrorKind::Malformed),
+        (owner_flags + 2, 2, ErrorKind::Malformed),
+        (slab_flag, 2, ErrorKind::Malformed),
+        (class_flag, 2, ErrorKind::Malformed),
     ] {
         let mut malformed = original.clone();
         malformed[offset] = value;
@@ -557,11 +560,11 @@ fn malformed_payload_diagnostics_explain_the_rejection() {
     let mut unsupported_schema = original.clone();
     unsupported_schema[8] = 7;
     let mut invalid_flag = original.clone();
-    invalid_flag[44] = 2;
-    let mut excessive_count = original.clone();
-    excessive_count[46..50].copy_from_slice(&u32::MAX.to_le_bytes());
+    invalid_flag[wire::header_flag(&original, 0)] = 2;
+    let excessive_count = wire::edit_header(&original, |header| header.3 = u32::MAX);
+    let first = wire::owners_start(&original);
     let mut zero_owner = original;
-    zero_owner[595..603].fill(0);
+    zero_owner[first] = 0;
     let cases = [
         (decode(&invalid_magic).unwrap_err(), "the magic bytes are invalid"),
         (decode(&unsupported_schema).unwrap_err(), "schema 7 is unsupported by this decoder"),
@@ -601,7 +604,8 @@ fn malformed_duplicate_wire_owner_is_rejected() {
         ..Snapshot::default()
     };
     let mut bytes = bytes(&snapshot);
-    bytes[595 + 19..595 + 27].copy_from_slice(&1_u64.to_le_bytes());
+    let first = wire::owners_start(&bytes);
+    bytes[first + 5] = 1;
     assert_eq!(decode(&bytes).unwrap_err().kind(), ErrorKind::DuplicateOwner);
 }
 
@@ -635,7 +639,9 @@ fn unavailable_slot_rejects_fabricated_observation_in_memory_and_on_wire() {
     snapshot.owners[0].source = ObservationSource::Unavailable;
     assert_eq!(encoded_len(&snapshot).unwrap_err().kind(), ErrorKind::Malformed);
     let mut malformed = bytes(&fixture());
-    malformed[595 + 17] = 4;
+    let first = wire::owners_start(&malformed);
+    let source = wire::counters_end(&malformed, first, 2) + 1;
+    malformed[source] = 4;
     assert_eq!(decode(&malformed).unwrap_err().kind(), ErrorKind::Malformed);
 }
 

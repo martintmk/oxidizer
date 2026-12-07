@@ -8,13 +8,15 @@
 //! in the surrounding Seismograph container.
 
 mod codec;
+mod wire;
 
+pub(crate) use codec::decode_snmalloc;
 pub use codec::{decode, encode, encode_mimalloc, encode_snmalloc, encoded_len, encoded_len_mimalloc, encoded_len_snmalloc};
 
 pub use crate::observation::{captured_nanos, observation_round, publication_enabled, request_observation, set_publication_enabled};
 
 /// Current backend-aware payload schema.
-pub const SCHEMA_VERSION: u16 = 5;
+pub const SCHEMA_VERSION: u16 = 6;
 
 /// Common collection boundary and owner coverage.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]

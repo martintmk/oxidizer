@@ -13,6 +13,10 @@ use std::cell::Cell;
 use seismograph_rallocator::native::{Observation, ObservationSource, Owner, Snapshot};
 use seismograph_rallocator::{ErrorKind, MAX_OWNERS, decode, encode, encode_with_owners, encoded_len, encoded_len_with_owners};
 
+#[path = "support/wire.rs"]
+#[expect(dead_code, reason = "other codec targets use the shared wire field offsets")]
+mod wire;
+
 thread_local! {
     static CALLS: Cell<Option<usize>> = const { Cell::new(None) };
 }
@@ -95,7 +99,7 @@ fn truncated_inventory_is_rejected_before_allocating_for_valid_prefix_rows() {
     };
     let mut input = vec![0; encoded_len(&metadata).unwrap()];
     encode(&metadata, &mut input).unwrap();
-    input[46..50].copy_from_slice(&2_u32.to_le_bytes());
+    let input = wire::edit_header(&input, |header| header.3 = 2);
     CALLS.with(|calls| calls.set(Some(0)));
     let decoded = decode(&input);
     let calls = CALLS.with(|calls| calls.replace(None).unwrap());
@@ -109,9 +113,11 @@ fn forged_maximum_inventory_with_invalid_first_owner_does_not_allocate() {
     let header_length = encoded_len(&metadata).unwrap();
     let mut input = vec![0; header_length];
     encode(&metadata, &mut input).unwrap();
-    input[36..44].copy_from_slice(&(MAX_OWNERS as u64).to_le_bytes());
-    input[46..50].copy_from_slice(&u32::try_from(MAX_OWNERS).unwrap().to_le_bytes());
-    input.resize(header_length + MAX_OWNERS * 19, 0);
+    let mut input = wire::edit_header(&input, |header| {
+        header.0[3] = MAX_OWNERS as u64;
+        header.3 = u32::try_from(MAX_OWNERS).unwrap();
+    });
+    input.resize(input.len() + MAX_OWNERS * 5, 0);
     CALLS.with(|calls| calls.set(Some(0)));
     let decoded = decode(&input);
     let calls = CALLS.with(|calls| calls.replace(None).unwrap());

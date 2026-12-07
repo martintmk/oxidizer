@@ -6,8 +6,8 @@
 //! Backend-aware allocator observations for Seismograph.
 //!
 //! [`snapshot::Snapshot`] combines a shared observation header with typed
-//! [`snmalloc`] or [`mimalloc`] state. Its schema-5 codec reads both backends.
-//! Other schemas are rejected. Allocation events remain independent of
+//! [`snmalloc`] or [`mimalloc`] state. The decoder reads both backends.
+//! Allocation events remain independent of
 //! backend state in the surrounding Seismograph container.
 //!
 //! Mimalloc state includes bounded page summaries from owner threads and

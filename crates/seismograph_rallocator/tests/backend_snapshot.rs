@@ -7,6 +7,9 @@ use seismograph_rallocator::mimalloc::{ClassState, GlobalState, Observation, Obs
 use seismograph_rallocator::snapshot::{self, BackendState, Header, Snapshot};
 use seismograph_rallocator::{ErrorKind, native};
 
+#[path = "support/wire.rs"]
+mod wire;
+
 fn fixture() -> Snapshot {
     let mut observation = Observation {
         session_id: 7,
@@ -183,9 +186,8 @@ fn forged_headers_tags_and_counts_are_rejected() {
         (8, 99, ErrorKind::UnsupportedSchema(99)),
         (10, 99, ErrorKind::UnsupportedBackend(99)),
         (11, 1, ErrorKind::Malformed),
-        (44, 2, ErrorKind::Malformed),
-        (45, 2, ErrorKind::Malformed),
-        (49, 255, ErrorKind::LengthOverflow),
+        (wire::header_flag(&valid, 0), 2, ErrorKind::Malformed),
+        (wire::header_flag(&valid, 1), 2, ErrorKind::Malformed),
     ];
 
     for (offset, value, expected) in cases {
@@ -193,13 +195,15 @@ fn forged_headers_tags_and_counts_are_rejected() {
         input[offset] = value;
         assert_eq!(snapshot::decode(&input).unwrap_err().kind(), expected, "offset {offset}");
     }
+    let excessive = wire::edit_header(&valid, |header| header.3 = u32::MAX);
+    assert_eq!(snapshot::decode(&excessive).unwrap_err().kind(), ErrorKind::LengthOverflow);
 }
 
 #[test]
 fn truncated_and_trailing_payloads_never_decode_as_complete() {
     let input = encoded(&fixture());
     let prefixes = if cfg!(miri) {
-        vec![0, 7, 11, 45, 49, 714, input.len() - 1]
+        vec![0, 7, 11, wire::owners_start(&input), input.len() - 1]
     } else {
         (0..input.len()).collect()
     };
@@ -238,19 +242,24 @@ fn invalid_owner_inventory_and_class_accounting_are_rejected() {
 #[test]
 fn malformed_owner_ids_tags_and_coverage_are_rejected_by_the_reader() {
     let valid = encoded(&fixture());
-    // Schema 4: shared header/count/global state, then fixed-size owner rows
-    // with an optional 5954-byte observation after each 11-byte row header.
-    let first = 12 + 4 * 8 + 2 + 4 + 9 * 8 + 74 * 8 + 1;
-    let second = first + 11 + 4 * 8 + 2 + 74 * 10 * 8;
+    let first = wire::owners_start(&valid);
+    let value = fixture();
+    let BackendState::Mimalloc(state) = &value.backend else {
+        unreachable!()
+    };
+    let header = Header {
+        owners_complete: false,
+        ..value.header
+    };
+    let second = snapshot::encoded_len_mimalloc(&header, &state.global, &state.owners[..1]).unwrap();
     let mut duplicate = valid.clone();
-    duplicate[second..second + 8].copy_from_slice(&16_u64.to_le_bytes());
+    duplicate[second] = 16;
     assert_eq!(snapshot::decode(&duplicate).unwrap_err().kind(), ErrorKind::DuplicateOwner);
 
     let mut unknown_tag = valid.clone();
-    unknown_tag[first + 9] = 99;
+    unknown_tag[wire::counters_end(&valid, first, 1) + 1] = 99;
     assert_eq!(snapshot::decode(&unknown_tag).unwrap_err().kind(), ErrorKind::Malformed);
-    let mut invalid_count = valid.clone();
-    invalid_count[36..44].copy_from_slice(&4_u64.to_le_bytes());
+    let invalid_count = wire::edit_header(&valid, |header| header.0[3] = 4);
     assert_eq!(snapshot::decode(&invalid_count).unwrap_err().kind(), ErrorKind::Malformed);
     let mut invalid_id = fixture();
     let BackendState::Mimalloc(state) = &mut invalid_id.backend else {

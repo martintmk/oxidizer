@@ -21,7 +21,9 @@ repository = "https://github.com/microsoft/oxidizer/tree/main/crates/seismograph
 allowed_external_types = ["seismograph::*"]
 
 [dependencies]
+postcard.workspace = true
 seismograph = { workspace = true }
+serde = { workspace = true, features = ["alloc", "derive"] }
 
 # >>> anvil-managed: anvil-lints
 [lints]

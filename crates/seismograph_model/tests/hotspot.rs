@@ -1330,19 +1330,20 @@ fn runtime_event(
 }
 
 fn runtime_source(descriptors: &[u64]) -> SourceSnapshot {
-    let mut data = b"SEISRUNT".to_vec();
-    data.extend(1_u16.to_le_bytes());
-    data.extend(seismograph_runtime::snapshot::source::SCHEMA_VERSION.to_le_bytes());
-    data.extend(0_u32.to_le_bytes());
-    data.extend(u32::try_from(descriptors.len()).unwrap().to_le_bytes());
-    for &descriptor in descriptors {
-        let file = format!("src/task{descriptor}.rs");
-        data.extend(TypeDescriptorId::from_raw(descriptor).unwrap().get().to_le_bytes());
-        data.extend(u32::try_from(file.len()).unwrap().to_le_bytes());
-        data.extend(7_u32.to_le_bytes());
-        data.extend(3_u32.to_le_bytes());
-        data.extend(file.as_bytes());
-    }
+    let snapshot = seismograph_runtime::snapshot::Snapshot::new().task_locations(
+        descriptors
+            .iter()
+            .map(|&descriptor| {
+                seismograph_runtime::snapshot::TaskLocation::new(
+                    TypeDescriptorId::from_raw(descriptor).unwrap(),
+                    format!("src/task{descriptor}.rs"),
+                    7,
+                    3,
+                )
+            })
+            .collect(),
+    );
+    let data = seismograph_runtime::snapshot::encode(&snapshot).unwrap();
     SourceSnapshot::new(
         seismograph_runtime::snapshot::source::ID,
         "runtime",

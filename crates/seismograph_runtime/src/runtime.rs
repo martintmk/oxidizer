@@ -403,7 +403,7 @@ fn capture_source(_context: seismograph::snapshot::SnapshotContext<'_>) -> Resul
         &snapshot,
         snapshot::encoded_len,
         seismograph::snapshot::SourceData::zeroed,
-        snapshot::encode,
+        snapshot::encode_into,
     )
 }
 

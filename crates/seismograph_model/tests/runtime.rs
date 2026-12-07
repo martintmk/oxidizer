@@ -1662,45 +1662,9 @@ fn runtime_debug_summaries_do_not_expand_descendants_or_raw_events() {
     }
 }
 
-fn encode_source(snapshot: &Snapshot) -> Result<SourceSnapshot, &'static str> {
-    let mut data = b"SEISRUNT".to_vec();
-    data.extend(1_u16.to_le_bytes());
-    data.extend(source::SCHEMA_VERSION.to_le_bytes());
-    data.extend(u32::try_from(snapshot.runtimes.len()).unwrap().to_le_bytes());
-    data.extend(u32::try_from(snapshot.task_locations.len()).unwrap().to_le_bytes());
-    for runtime in &snapshot.runtimes {
-        data.extend(runtime.id.get().to_le_bytes());
-        data.extend(u32::try_from(runtime.name.len()).unwrap().to_le_bytes());
-        data.push(match runtime.lifecycle_backtraces {
-            BacktraceCapture::Configured => 1,
-            BacktraceCapture::Never => 2,
-            BacktraceCapture::Always => 3,
-            _ => return Err("unsupported backtrace capture policy in fixture"),
-        });
-        data.push(match runtime.state {
-            RuntimeState::Running => 1,
-            RuntimeState::Stopping => 2,
-            RuntimeState::Stopped => 3,
-            _ => return Err("unsupported runtime state in fixture"),
-        });
-        data.extend(runtime.created_at.ticks().to_le_bytes());
-        data.extend(runtime.retired_at.map_or(u64::MAX, EventTimestamp::ticks).to_le_bytes());
-        data.extend(u32::try_from(runtime.task_locations.len()).unwrap().to_le_bytes());
-        data.extend(runtime.name.as_bytes());
-        encode_locations(&mut data, &runtime.task_locations);
-    }
-    encode_locations(&mut data, &snapshot.task_locations);
+fn encode_source(snapshot: &Snapshot) -> Result<SourceSnapshot, seismograph_runtime::snapshot::Error> {
+    let data = seismograph_runtime::snapshot::encode(snapshot)?;
     Ok(SourceSnapshot::new(source::ID, "runtime", source::SCHEMA_VERSION).data(data))
-}
-
-fn encode_locations(data: &mut Vec<u8>, locations: &[TaskLocation]) {
-    for location in locations {
-        data.extend(location.type_descriptor.get().to_le_bytes());
-        data.extend(u32::try_from(location.file.len()).unwrap().to_le_bytes());
-        data.extend(location.line.to_le_bytes());
-        data.extend(location.column.to_le_bytes());
-        data.extend(location.file.as_bytes());
-    }
 }
 
 #[test]
