@@ -214,7 +214,7 @@ impl<M: Message> Context<M> {
     /// }
     /// ```
     pub fn start_timer(&self, delay: Duration, message: M) -> TimerHandle {
-        self.timers.start_once(delay.max(MIN_DELAY), message)
+        self.timers.start_once(self.system.clock(), delay.max(MIN_DELAY), message)
     }
 
     /// Sends this actor a message from `make_message` every `period`.
@@ -267,7 +267,7 @@ impl<M: Message> Context<M> {
     where
         F: FnMut() -> M + Send + 'static,
     {
-        self.timers.start_every(period.max(MIN_DELAY), make_message)
+        self.timers.start_every(self.system.clock(), period.max(MIN_DELAY), make_message)
     }
 
     /// Stops this actor after the current message.
@@ -290,12 +290,17 @@ impl<M: Message> Context<M> {
         }
     }
 
-    /// Applies any pending lifecycle request to `inbox`.
+    /// Applies any pending lifecycle request and lazily created timers to `inbox`.
     ///
     /// After a stop, the next receive from `inbox` fails, so the actor loop ends.
-    pub(crate) fn apply(&mut self, inbox: &Inbox<M>) {
+    pub(crate) fn apply(&mut self, inbox: &mut Inbox<M>) {
         if let Some(Control::Signal(signal)) = self.control.take() {
             inbox.request(signal);
+        }
+        if !inbox.has_timers()
+            && let Some(timers) = self.timers.take_pending()
+        {
+            inbox.install_timers(timers);
         }
     }
 }

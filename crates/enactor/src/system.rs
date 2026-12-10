@@ -16,6 +16,7 @@ use tick::Clock;
 use crate::exit::LoopExit;
 use crate::inbox::{MessageStream, channel};
 use crate::spawn::{ActorBuilder, SpawnedActor};
+use crate::timer::TimerStarter;
 use crate::{Actor, ActorExit, ActorId, ActorRef, Context, Inbox, Message};
 
 /// Values moved into the task that runs one actor.
@@ -383,17 +384,18 @@ where
 {
     let (system, local) = data;
     let (mut inbox, mut actor, actor_ref) = local.into_inner();
-    let timers = inbox.timer_starter(system.clock().clone());
-    let mut ctx = Context::new(actor_ref, system, timers);
+    let mut ctx = Context::new(actor_ref, system, TimerStarter::deferred());
 
     while let Ok(message) = inbox.recv().await {
         actor.handle(message, &mut ctx).await;
-        ctx.apply(&inbox);
+        ctx.apply(&mut inbox);
     }
 
     let exit = inbox.exit();
-    drop(inbox);
-    actor.on_shutdown().await;
+    drop((inbox, ctx));
+    // Box the one-time shutdown future so cold teardown state does not inflate
+    // every parked actor task while it sits idle in the message loop.
+    Box::pin(actor.on_shutdown()).await;
     unaware(exit)
 }
 
@@ -405,7 +407,7 @@ where
 {
     let (system, local) = data;
     let (mut inbox, body, actor_ref) = local.into_inner();
-    let timers = inbox.timer_starter(system.clock().clone());
+    let timers = inbox.lazy_timer_starter();
     let ctx = Context::new(actor_ref, system, timers);
 
     body(&mut inbox, &ctx).await;
@@ -438,6 +440,20 @@ mod tests {
         size_of::<F>()
     }
 
+    struct HeavyShutdownActor;
+
+    impl Actor for HeavyShutdownActor {
+        type Message = ();
+
+        async fn handle(&mut self, (): (), _ctx: &mut Context<()>) {}
+
+        async fn on_shutdown(&mut self) {
+            let buf = [0_u8; LARGE_STATE];
+            std::future::ready(()).await;
+            std::hint::black_box(buf);
+        }
+    }
+
     #[test]
     fn task_layers_hold_the_actor_by_pointer() {
         let data = size_of::<TaskData<(), Box<LargeActor>>>();
@@ -445,5 +461,14 @@ mod tests {
 
         let run = returned_future_size(run::<LargeActor>);
         assert!(run < LARGE_STATE / 4, "the actor loop holds the actor inline: {run} bytes");
+    }
+
+    #[test]
+    fn shutdown_future_is_boxed_out_of_the_actor_loop() {
+        let run_size = returned_future_size(run::<HeavyShutdownActor>);
+        assert!(
+            run_size < LARGE_STATE / 4,
+            "the actor loop embeds on_shutdown inline: {run_size} bytes"
+        );
     }
 }

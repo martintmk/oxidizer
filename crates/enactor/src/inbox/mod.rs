@@ -14,9 +14,8 @@ mod state;
 use std::cell::Cell;
 use std::fmt;
 use std::future::poll_fn;
+use std::sync::Arc;
 use std::task::{Context as TaskContext, Poll, ready};
-
-use tick::Clock;
 
 pub(crate) use self::channel::{Receiver, SendError, Sender, TryRecvKind, TrySendError};
 pub(crate) use self::control::{Control, Signal};
@@ -24,7 +23,7 @@ use self::delivery::Delivery;
 pub(crate) use self::delivery::MessageStream;
 use self::state::State;
 use crate::exit::LoopExit;
-use crate::timer::{TimerStarter, Timers};
+use crate::timer::{InboxTimers, LazyTimerSlot, TimerStarter, Timers};
 use crate::{Message, RecvError, TryRecvError};
 
 /// Number of [`Inbox::recv`] calls between two cooperative yields.
@@ -77,8 +76,8 @@ async fn yield_now() {
 pub struct Inbox<M: Message> {
     delivery: Delivery<M>,
     control_rx: Receiver<Control>,
-    /// The timers of the actor. The actor loop creates them with the clock of its worker.
-    timers: Option<Timers<M>>,
+    /// The timers of the actor, allocated lazily on first use.
+    timers: InboxTimers<M>,
     /// Whether the last message came from a timer. A mailbox message that
     /// waits then goes first, so timers cannot keep the mailbox waiting.
     after_timer: bool,
@@ -99,18 +98,28 @@ impl<M: Message> Inbox<M> {
         Self {
             delivery: Delivery::new(message_rx, stream),
             control_rx,
-            timers: None,
+            timers: InboxTimers::None,
             after_timer: false,
             state: Cell::new(State::Running),
             recv_budget: MESSAGES_PER_YIELD,
         }
     }
 
-    /// Creates the timers of this inbox, measured by `clock`, and returns their starter.
-    pub(crate) fn timer_starter(&mut self, clock: Clock) -> TimerStarter<M> {
-        let (timers, starter) = Timers::new(clock);
-        self.timers = Some(timers);
-        starter
+    /// Pairs this inbox with a lazy timer starter for a receive-loop actor.
+    pub(crate) fn lazy_timer_starter(&mut self) -> TimerStarter<M> {
+        let slot = Arc::new(LazyTimerSlot::new());
+        self.timers = InboxTimers::Lazy(Arc::clone(&slot));
+        TimerStarter::shared(slot)
+    }
+
+    /// Returns `true` once active timers are installed in this inbox.
+    pub(crate) const fn has_timers(&self) -> bool {
+        self.timers.is_active()
+    }
+
+    /// Installs lazily created timers for an [`Actor`](crate::Actor) loop.
+    pub(crate) fn install_timers(&mut self, timers: Box<Timers<M>>) {
+        self.timers.install(timers);
     }
 
     /// Waits for the next message.
@@ -165,7 +174,8 @@ impl<M: Message> Inbox<M> {
                 State::Stopped => return Poll::Ready(Err(RecvError::new())),
             }
 
-            if let Some(timers) = &mut self.timers {
+            self.timers.promote();
+            if let Some(timers) = self.timers.active_mut() {
                 // Timers that started since the last receive start their
                 // delays here, even when the mailbox goes first.
                 timers.take_changes(cx);
@@ -185,6 +195,7 @@ impl<M: Message> Inbox<M> {
                     Ok(control) => self.transition(control),
                     Err(_) => return Poll::Ready(Err(RecvError::new())),
                 },
+                Poll::Pending if self.timers.park_or_promote(cx) => {}
                 // #[gamma::skip(match_guard.always_false, tag = "equivalent", reason = "The timers were already polled in this receive, so a second poll finds nothing new.")]
                 Poll::Pending if timers_first => return Poll::Pending,
                 Poll::Pending => return self.poll_timers(cx).map(Ok),
@@ -194,7 +205,7 @@ impl<M: Message> Inbox<M> {
 
     /// Returns the next message of a timer that is due.
     fn poll_timers(&mut self, cx: &mut TaskContext<'_>) -> Poll<M> {
-        let Some(timers) = &mut self.timers else {
+        let Some(timers) = self.timers.active_mut() else {
             return Poll::Pending;
         };
         let message = ready!(timers.poll_next(cx));
@@ -580,5 +591,42 @@ mod tests {
 
         assert!(matches!(pin!(inbox.recv()).poll(&mut cx), Poll::Ready(Err(_))));
         assert!(matches!(inbox.exit(), LoopExit::Stopped));
+    }
+
+    #[test]
+    fn inbox_size_is_compact_and_independent_of_message_size() {
+        assert_eq!(size_of::<Inbox<u32>>(), size_of::<Inbox<[u8; 256]>>());
+        assert!(
+            size_of::<Inbox<[u8; 256]>>() < 128,
+            "inbox embeds large state inline: {} bytes",
+            size_of::<Inbox<[u8; 256]>>()
+        );
+    }
+
+    #[test]
+    fn recv_wakes_when_first_lazy_timer_starts_while_parked() {
+        let (_message_tx, message_rx) = channel::bounded::<u32>(1);
+        let (_control_tx, control_rx) = channel::unbounded();
+        let mut inbox = Inbox::new(message_rx, control_rx, None);
+        let starter = inbox.lazy_timer_starter();
+
+        let control = tick::ClockControl::new();
+        let clock = control.to_clock();
+        let wake_count = Arc::new(WakeCount::default());
+        let waker = Waker::from(Arc::clone(&wake_count));
+        let mut cx = TaskContext::from_waker(&waker);
+
+        let mut recv = pin!(inbox.recv());
+        assert!(recv.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(wake_count.0.load(Ordering::Relaxed), 0);
+
+        let _timer = starter.start_once(&clock, std::time::Duration::from_millis(1), 99);
+        assert!(wake_count.0.load(Ordering::Relaxed) >= 1);
+
+        // Next poll promotes timers, registers the delay, and still waits for the deadline.
+        assert!(recv.as_mut().poll(&mut cx).is_pending());
+
+        control.advance(std::time::Duration::from_millis(1));
+        assert!(matches!(recv.as_mut().poll(&mut cx), Poll::Ready(Ok(99))));
     }
 }
